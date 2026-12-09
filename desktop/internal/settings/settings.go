@@ -194,7 +194,7 @@ func (st *Store) load() error {
 }
 
 // activeEnv returns the EnvSettings for the current active URL,
-// creating it with defaults if missing.
+// creating it with defaults if missing. Caller must hold st.mu for writing.
 func (st *Store) activeEnv() *EnvSettings {
 	e, ok := st.d.Environments[st.d.ActiveEnv]
 	if !ok {
@@ -209,7 +209,12 @@ func (st *Store) activeEnv() *EnvSettings {
 func (st *Store) Get() Settings {
 	st.mu.RLock()
 	defer st.mu.RUnlock()
-	e := st.activeEnv()
+	// Read-only lookup: inserting a missing env here would write the map under RLock.
+	e, ok := st.d.Environments[st.d.ActiveEnv]
+	if !ok {
+		def := envDefaults()
+		e = &def
+	}
 	closeToTray := true
 	if st.d.CloseToTray != nil {
 		closeToTray = *st.d.CloseToTray
@@ -231,27 +236,42 @@ func (st *Store) Get() Settings {
 	}
 }
 
-// Save writes the flattened Settings back. If the APIURL changed, the
-// active environment switches to the new URL.
+// ErrStaleEnv is returned by Save when the Settings were read from an
+// environment that is no longer the active one.
+var ErrStaleEnv = errors.New("settings belong to a different environment")
+
+// Switch makes url the active environment, creating it with defaults if
+// new. Its folders and limits are left untouched.
+func (st *Store) Switch(url string) error {
+	if url == "" {
+		return errors.New("switch environment: empty url")
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.d.ActiveEnv == url {
+		return nil
+	}
+	st.d.ActiveEnv = url
+	st.activeEnv()
+	st.gen++
+	return st.flush()
+}
+
+// Save writes the flattened Settings back into the active environment.
+// It never switches environments (use Switch): Settings read from env A
+// and saved under env B would copy A's folders over B's.
 func (st *Store) Save(s Settings) error {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 
-	url := s.APIURL
-	if url == "" {
-		url = st.d.ActiveEnv
+	if s.APIURL != "" && s.APIURL != st.d.ActiveEnv {
+		return fmt.Errorf("save settings for %s (active %s): %w", s.APIURL, st.d.ActiveEnv, ErrStaleEnv)
 	}
-	st.d.ActiveEnv = url
 	st.d.StartOnLaunch = s.StartOnLaunch
 	st.d.CloseToTray = &s.CloseToTray
 	st.d.Notifications = &s.Notifications
 
-	e, ok := st.d.Environments[url]
-	if !ok {
-		def := envDefaults()
-		e = &def
-		st.d.Environments[url] = e
-	}
+	e := st.activeEnv()
 	e.Login = s.Login
 	e.RememberLogin = s.RememberLogin
 	e.Folders = s.Folders

@@ -93,6 +93,9 @@ func newTestEngine(t *testing.T, api API, folders []settings.SyncFolder) *Engine
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := st.Switch("http://x"); err != nil {
+		t.Fatal(err)
+	}
 	if err := st.Save(settings.Settings{
 		APIURL:               "http://x",
 		Folders:              folders,

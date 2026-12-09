@@ -28,6 +28,9 @@ func newStoreAt(t *testing.T, path string) *Store {
 func TestSaveLoadRoundtrip(t *testing.T) {
 	dir := t.TempDir()
 	st := newStoreAt(t, filepath.Join(dir, "settings.json"))
+	if err := st.Switch("https://drive.example.com"); err != nil {
+		t.Fatal(err)
+	}
 	in := Settings{
 		APIURL:               "https://drive.example.com",
 		Folders:              []SyncFolder{{Local: "/tmp/x", RemotePrefix: "x/", Enabled: true}},
@@ -147,50 +150,90 @@ func TestMultiEnvIsolation(t *testing.T) {
 	dir := t.TempDir()
 	st := newStoreAt(t, filepath.Join(dir, "settings.json"))
 
-	// Save settings for env A.
-	if err := st.Save(Settings{
-		APIURL:               "http://localhost:3000",
-		Folders:              []SyncFolder{{Local: "/tmp/dev", RemotePrefix: "dev/", Enabled: true}},
-		MaxConcurrentUploads: 2,
-	}); err != nil {
-		t.Fatal(err)
+	const dev, prod = "http://localhost:3000", "https://drive.prod.com"
+	saveIn := func(url string, folders []SyncFolder, mc int) {
+		t.Helper()
+		if err := st.Switch(url); err != nil {
+			t.Fatal(err)
+		}
+		s := st.Get()
+		s.Folders, s.MaxConcurrentUploads = folders, mc
+		if err := st.Save(s); err != nil {
+			t.Fatal(err)
+		}
 	}
+	saveIn(dev, []SyncFolder{{Local: "/tmp/dev", RemotePrefix: "dev/", Enabled: true}}, 2)
+	saveIn(prod, []SyncFolder{{Local: "/tmp/prod", RemotePrefix: "prod/", Enabled: true}}, 8)
 
-	// Save settings for env B.
-	if err := st.Save(Settings{
-		APIURL:               "https://drive.prod.com",
-		Folders:              []SyncFolder{{Local: "/tmp/prod", RemotePrefix: "prod/", Enabled: true}},
-		MaxConcurrentUploads: 8,
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Active env should be B now.
 	got := st.Get()
-	if got.APIURL != "https://drive.prod.com" || got.MaxConcurrentUploads != 8 {
+	if got.APIURL != prod || got.MaxConcurrentUploads != 8 {
 		t.Fatalf("active env wrong: %+v", got)
 	}
 	if len(got.Folders) != 1 || got.Folders[0].Local != "/tmp/prod" {
 		t.Fatalf("prod folders wrong: %+v", got.Folders)
 	}
 
-	// Switch back to A.
-	if err := st.Save(Settings{
-		APIURL:               "http://localhost:3000",
-		Folders:              []SyncFolder{{Local: "/tmp/dev", RemotePrefix: "dev/", Enabled: true}},
-		MaxConcurrentUploads: 2,
-	}); err != nil {
+	if err := st.Switch(dev); err != nil {
 		t.Fatal(err)
 	}
 	got = st.Get()
-	if got.APIURL != "http://localhost:3000" {
+	if got.APIURL != dev || got.MaxConcurrentUploads != 2 || len(got.Folders) != 1 || got.Folders[0].Local != "/tmp/dev" {
 		t.Fatalf("switched back wrong: %+v", got)
 	}
-
-	// Env B should still be intact.
-	envs := st.ListEnvironments()
-	if len(envs) != 2 {
+	if envs := st.ListEnvironments(); len(envs) != 2 {
 		t.Fatalf("expected 2 envs, got %d", len(envs))
+	}
+}
+
+// Regression: removing a folder in dev, then logging into prod, must not
+// copy dev's (now empty) folder list over prod's.
+func TestSwitchKeepsTargetEnvFolders(t *testing.T) {
+	st := newStoreAt(t, filepath.Join(t.TempDir(), "settings.json"))
+	const dev, prod = "http://localhost:3000", "https://drive.prod.com"
+	shared := []SyncFolder{{Local: "/home/u/Shared", RemotePrefix: "Shared/", Enabled: true}}
+
+	for _, url := range []string{dev, prod} {
+		if err := st.Switch(url); err != nil {
+			t.Fatal(err)
+		}
+		s := st.Get()
+		s.Folders = shared
+		if err := st.Save(s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := st.Switch(dev); err != nil {
+		t.Fatal(err)
+	}
+	s := st.Get()
+	s.Folders = []SyncFolder{}
+	if err := st.Save(s); err != nil {
+		t.Fatal(err)
+	}
+
+	// Login flow: switch, then read-modify-save the target env.
+	if err := st.Switch(prod); err != nil {
+		t.Fatal(err)
+	}
+	s = st.Get()
+	s.Login = "admin"
+	if err := st.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if got := st.Get().Folders; len(got) != 1 || got[0].Local != "/home/u/Shared" {
+		t.Fatalf("prod folders lost on switch: %+v", got)
+	}
+}
+
+// A Settings value read before a switch must not overwrite the new env.
+func TestSaveRejectsStaleEnv(t *testing.T) {
+	st := newStoreAt(t, filepath.Join(t.TempDir(), "settings.json"))
+	stale := st.Get() // localhost
+	if err := st.Switch("https://drive.prod.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Save(stale); !errors.Is(err, ErrStaleEnv) {
+		t.Fatalf("want ErrStaleEnv, got %v", err)
 	}
 }
 

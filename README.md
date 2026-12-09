@@ -12,7 +12,7 @@ A self-hosted personal drive. Upload, organise, preview, and sync your files —
 
 - **Web app** — file browser with folder tree, drag & drop upload, preview (images, text), folder download as ZIP, search
 - **Desktop client** — native app (Linux / Windows) with system tray, automatic sync engine, and upload from local folders
-- **Multipart uploads** — large files split into 8 MiB parts uploaded in parallel directly to MinIO; resumable and cancellable
+- **Multipart uploads** — large files split into 8 MiB parts uploaded in parallel directly to S3 storage; resumable and cancellable
 - **2FA / TOTP** — optional two-factor authentication with backup codes and trusted-device cookies (30 days)
 - **Per-user quotas** — configurable storage limit per account, shown in real time
 - **Background compression** — optional server-side re-compression of uploaded ZIPs and JPEGs (opt-in, off by default)
@@ -41,14 +41,14 @@ For a quick local run:
 
 ```sh
 cp .env.example .env   # fill in the required values
-make run               # docker compose up: mist-drive on :8080 + minio on :9000
+make run               # docker compose up: mist-drive on :8080 + S3 storage on :9000
 ```
 
 ## Development
 
 ```sh
 make install      # install tooling (wails, air) + deps for api, web, desktop
-make dev-api      # hot-reload API on :3000 + starts MinIO and Mailpit via docker compose
+make dev-api      # hot-reload API on :3000 + starts S3 storage and Mailpit via docker compose
 make dev-ui       # Vite dev server on :5173 (proxies /api/* to :3000)
 make dev-desktop  # Wails dev app (webkit2_41 tag required on Ubuntu 24.04+)
 make build        # production build: api binary + web dist + desktop binary
@@ -60,6 +60,6 @@ make test         # full test suite (unit + integration)
 ## Stack
 
 - **API** — Go + [Fiber](https://gofiber.io). Single binary, embeds the built SPA.
-- **Storage** — [MinIO](https://min.io) (S3-compatible). No database — user data stored as JSON files with file-lock concurrency.
+- **Storage**: any S3-compatible object store (the bundled compose runs [Silo](https://silo.pgsty.com), a community MinIO fork). App data (users, upload state) lives in an embedded SQLite file via [go-docstore](https://github.com/creativeyann17/go-docstore), no database server.
 - **Web** — Vite + Bun + React + TypeScript. No component library.
 - **Desktop** — [Wails](https://wails.io) (Go + React). Shared frontend components with the web app.

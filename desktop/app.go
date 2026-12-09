@@ -154,19 +154,14 @@ func (a *App) ListEnvironments() []string {
 	return a.settings.ListEnvironments()
 }
 
-// SaveSettings persists the provided settings. The API client is only
-// rebuilt when the URL changes: a second client for the same server would
-// fight the first one over the refresh token.
+// SaveSettings persists the provided settings into the active environment.
+// Switching servers goes through Login, so the API client is kept (a second
+// client for the same server would fight the first over the refresh token).
 func (a *App) SaveSettings(s settings.Settings) error {
-	prevURL := a.settings.Get().APIURL
 	if err := a.settings.Save(s); err != nil {
 		return err
 	}
-	if s.APIURL != prevURL {
-		a.api = a.newAPI(s.APIURL, a.settings.SecretsFor(s.APIURL), s.MaxUploadRateKBps)
-	} else {
-		a.api.SetUploadRateKBps(s.MaxUploadRateKBps)
-	}
+	a.api.SetUploadRateKBps(s.MaxUploadRateKBps)
 	return nil
 }
 
@@ -196,8 +191,12 @@ func (a *App) Login(apiURL, login, password, totpCode string, rememberLogin, rem
 	if result.TotpRequired {
 		return LoginResponse{TotpRequired: true}, nil
 	}
+	// Stop before switching: a running pass would pair the new env's folders with the old API client.
+	a.engine.Stop()
+	if err := a.settings.Switch(apiURL); err != nil {
+		return LoginResponse{}, err
+	}
 	s := a.settings.Get()
-	s.APIURL = apiURL
 	s.Login = result.User.Login
 	s.RememberLogin = rememberLogin
 	if err := a.settings.Save(s); err != nil {
