@@ -48,7 +48,7 @@ func startMinio(t *testing.T) (endpoint, access, secret string) {
 	t.Helper()
 	ctx := context.Background()
 	req := testcontainers.ContainerRequest{
-		Image:        "creativeyann17/minio:RELEASE.2025-09-07T16-13-09Z",
+		Image:        "pgsty/silo:RELEASE.2026-12-07T07-00-00Z",
 		ExposedPorts: []string{"9000/tcp"},
 		Env: map[string]string{
 			"MINIO_ROOT_USER":     "minioadmin",

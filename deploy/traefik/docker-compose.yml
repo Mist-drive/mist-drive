@@ -168,7 +168,7 @@ services:
   # MINIO
   # ===================
   minio:
-    image: creativeyann17/minio:RELEASE.2025-09-07T16-13-09Z
+    image: pgsty/silo:RELEASE.2026-12-07T07-00-00Z
     container_name: mist-minio
     command: server /data --console-address ":9001"
     environment:
