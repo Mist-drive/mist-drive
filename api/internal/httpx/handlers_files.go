@@ -489,10 +489,6 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 
 	uid := u.ID
 	go func() {
-		defer func() {
-			s.disk.Release(copySize)
-			s.removeProcessing(uid, oldPath)
-		}()
 		ctx := context.Background()
 		var renameErr error
 
@@ -513,6 +509,10 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 			}
 		}
 
+		// Before publishing: clients re-list on the event and must not see it
+		// as still processing.
+		s.disk.Release(copySize)
+		s.removeProcessing(uid, oldPath)
 		if renameErr != nil {
 			if s.Events != nil {
 				s.Events.Publish(uid, events.Event{

@@ -122,3 +122,29 @@ func TestHubVersionBumpsBeforeDebounce(t *testing.T) {
 		t.Fatalf("other user's version changed: %d", v)
 	}
 }
+
+// A files-changed right after an error must not swallow it.
+func TestHubErrorsAreNotCoalesced(t *testing.T) {
+	old := CoalesceWindow
+	CoalesceWindow = 30 * time.Millisecond
+	defer func() { CoalesceWindow = old }()
+
+	h := NewHub()
+	ch, unsub := h.Subscribe("u")
+	defer unsub()
+	h.Publish("u", Event{Type: FilesChanged})
+	h.Publish("u", Event{Type: TrashError, Message: "one"})
+	h.Publish("u", Event{Type: RenameError, Message: "two"})
+	h.Publish("u", Event{Type: FilesChanged})
+
+	for _, want := range []Event{{Type: TrashError, Message: "one"}, {Type: RenameError, Message: "two"}, {Type: FilesChanged}} {
+		select {
+		case got := <-ch:
+			if got != want {
+				t.Fatalf("got %+v, want %+v", got, want)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("missing %+v", want)
+		}
+	}
+}

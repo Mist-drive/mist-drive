@@ -104,7 +104,7 @@ export default function TrashView({ api, onChange }: { api: TrashApi; onChange?:
             {c.isDir ? <strong>{c.name}</strong> : c.name.split(SEP)[0]}
           </td>
           <td className={c.isDir ? 'muted' : undefined}>{fmt(c.size)}</td>
-          <td className="muted">{c.lastModified ? new Date(c.lastModified).toLocaleString() : '—'}</td>
+          <td className="muted">{c.lastModified ? new Date(c.lastModified).toLocaleString() : '-'}</td>
           <td>
             <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
               {proc ? (

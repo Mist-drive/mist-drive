@@ -85,7 +85,7 @@ Wails bindings regen: `cd desktop && wails generate module`
 - **Desktop login flow**: `Login()` must bounce the sync engine (`Stop` → `SetAPI` → `ClearStatus` → `Start`) so it picks up the fresh token and clears stale errors.
 - **Rename disk check**: `renameFile` reserves the full `copySize` in the shared `quota.DiskGuard` (same counter and 256 MiB margin as trash moves) before spawning the copy goroutine; rejects with `507` if it does not fit. Rename is copy+delete (no S3 atomic rename), so it needs ~2× file size free temporarily.
 - **Shared code** (`shared/`): components and libs used by both web and desktop via `@shared` Vite/TS alias. Key exports: `LoadingBar`, `LoginCard`, `Logo`, `UploadCard`, `UploadProgressPanel`, `ReplaceDialog`, `PreviewContent`, `StorageStats`; libs: `format`, `tree`, `upload`, `loading`, `i18n`.
-- **i18n** (`shared/locales/en.json`): single source of truth for all UI strings. Both web and desktop bundle it via the single init in `shared/lib/i18n.ts`. Both Vite configs set `resolve.dedupe: ['i18next', 'react-i18next']` to prevent dual-instance issues when resolving through the `@shared` alias. `shared/lib/i18n.ts` inits i18next and re-exports `useTranslation`/`Trans` — shared components always import from there, never directly from `react-i18next`. Run `python3 check_i18n.py` from repo root to audit missing/unused keys.
+- **i18n** (`shared/locales/en.json`): single source of truth for all UI strings. Both web and desktop bundle it via the single init in `shared/lib/i18n.ts`. Both Vite configs set `resolve.dedupe: ['i18next', 'react-i18next']` to prevent dual-instance issues when resolving through the `@shared` alias. `shared/lib/i18n.ts` inits i18next and re-exports `useTranslation`/`Trans` — shared components always import from there, never directly from `react-i18next`.
 - **Data dirs**: `DATA_DIR` defaults to `./data` (relative to where the binary runs). In dev (`make dev-api`), `api/.env` sets `DATA_DIR=../data/api` so data lands in `data/api/` at the repo root, not inside `api/`. Docker uses the default `./data` which resolves to `/app/data` inside the container (WORKDIR `/app`). `LOG_PATH` follows the same pattern.
 - **`dev-api` env**: `DATA_DIR` and `LOG_PATH` are written into `api/.env` on first run by the Makefile and sourced via `set -a && . ./.env`. The `.air.toml` `[env]` section is unreliable across air versions — env vars go in `.env` instead.
 - **Trusted device tokens**: cookie value is `{uuid}:{32-byte-hex}`; server stores `SHA-256({32-byte-hex})` — never the plain token. Lookup: split on `:`, find device by UUID, hash the token half, compare. `pruneExpiredDevices` called on every registration to keep the slice clean. Cookie is httpOnly + SameSite=Strict, 30-day MaxAge.
@@ -108,7 +108,12 @@ Wails bindings regen: `cd desktop && wails generate module`
 
 ## Roadmap
 
+### Small fixes
+- **`.keep` removed before the lock**: `deletePrefix` (`handlers_files.go`) deletes the markers, then `runMoves` takes the processing lock. If another operation grabs it in between, the user gets a `409` but an empty folder has already vanished. Very rare (there is an earlier check). Fix: take the lock first, then remove the markers.
+
 ### Medium effort
+- **Permanent sync lock**: if a synced computer dies, or `RemoveSyncFolder` fails to delete the marker, `.mistsync` stays and the web can never rename or delete that folder. Only way out today: sync the same folder name from a desktop, then remove it. Needs a "stop syncing" action on the web that deletes the marker (a machine still syncing the folder re-creates it on its next pass).
+- **Overwritten files to trash (option)**: today replacing a file loses the old version for good (web, desktop and sync uploads). Idea: move it to `.trash/` like a delete, opt-in since every edit of a synced file would add a copy that counts in the quota. Needs the old object copied before `CompleteMultipart` replaces it, so the same disk check as trash moves (`reserveDisk`).
 - **Drag & drop upload (desktop)** — web is done; desktop needs `runtime.OnFileDrop` + Go recursive walker + `UploadLocalPaths(paths, prefix)` binding. See conversation notes for design.
 
 ### Larger features

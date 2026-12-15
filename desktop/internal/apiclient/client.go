@@ -229,12 +229,21 @@ func (c *Client) send(build func() (*http.Request, error)) (*http.Response, erro
 
 func (c *Client) sendVia(hc *http.Client, build func() (*http.Request, error)) (*http.Response, error) {
 	res, tok, err := c.sendOnce(hc, build)
-	if err != nil || res.StatusCode != http.StatusUnauthorized || !c.refresh(tok) {
+	if err != nil || res.StatusCode != http.StatusUnauthorized || isOutdated(res) || !c.refresh(tok) {
 		return res, err
 	}
 	res.Body.Close()
 	res, _, err = c.sendOnce(hc, build)
 	return res, err
+}
+
+// isOutdated reports whether a 401 means "update the app": a new token can't
+// fix that. The body is put back for the caller to read.
+func isOutdated(res *http.Response) bool {
+	b, _ := io.ReadAll(res.Body) // on error the prefix check just fails
+	res.Body.Close()
+	res.Body = io.NopCloser(bytes.NewReader(b))
+	return bytes.HasPrefix(b, []byte("client outdated"))
 }
 
 func (c *Client) sendOnce(hc *http.Client, build func() (*http.Request, error)) (*http.Response, string, error) {

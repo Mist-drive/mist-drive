@@ -94,13 +94,16 @@ func (h *Hub) Subscribe(userID string) (<-chan Event, func()) {
 // the existing timer stands — so a burst of N calls within the window
 // results in exactly one delivery per subscriber.
 //
+// Only files-changed is debounced: an error carries a message, merging it
+// with a later event would lose it.
+//
 // When CoalesceWindow is 0 (tests), Publish delivers synchronously.
 func (h *Hub) Publish(userID string, e Event) {
 	h.mu.Lock()
 	// Bumped now, not after the debounce: a list request right after a
 	// change must already miss the cached listing.
 	h.versions[userID]++
-	if CoalesceWindow <= 0 {
+	if CoalesceWindow <= 0 || e.Type != FilesChanged {
 		h.mu.Unlock()
 		h.fanOut(userID, e)
 		return

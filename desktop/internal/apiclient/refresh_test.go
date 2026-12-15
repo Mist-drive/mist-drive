@@ -3,6 +3,7 @@ package apiclient
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -102,5 +103,27 @@ func TestIsLoopbackURL(t *testing.T) {
 		if got := IsLoopbackURL(url); got != want {
 			t.Errorf("%q: got %v want %v", url, got, want)
 		}
+	}
+}
+
+// An outdated client gets a 401 no token can fix: no refresh, message kept.
+func TestNoRefreshWhenOutdated(t *testing.T) {
+	var refreshes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/auth/refresh" {
+			refreshes.Add(1)
+		}
+		http.Error(w, "client outdated: please download version v2", http.StatusUnauthorized)
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "tok", "v1")
+	c.SetRefresh("rt1", nil)
+	_, err := c.ListFiles()
+	if err == nil || !strings.HasPrefix(err.Error(), "401: client outdated") {
+		t.Fatalf("err = %v", err)
+	}
+	if refreshes.Load() != 0 {
+		t.Fatal("must not refresh")
 	}
 }
