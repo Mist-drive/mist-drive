@@ -26,15 +26,24 @@ type loginResp struct {
 	SessionID string           `json:"sessionId,omitempty"` // refresh session id, when one was started
 }
 
+// versionMismatch compares a client version to ours. "dev" on either side
+// always matches.
+func (s *Server) versionMismatch(client string) bool {
+	client, server := strings.TrimPrefix(client, "v"), strings.TrimPrefix(s.Version, "v")
+	return server != "dev" && client != "dev" && client != server
+}
+
+func (s *Server) outdatedMessage() string {
+	return "client outdated: please download version " + s.Version
+}
+
 func (s *Server) login(c *fiber.Ctx) error {
 	var r loginReq
 	if err := c.BodyParser(&r); err != nil {
 		return fiber.NewError(fiber.StatusBadRequest, "bad body")
 	}
-	clientVer := strings.TrimPrefix(r.ClientVersion, "v")
-	serverVer := strings.TrimPrefix(s.Version, "v")
-	if serverVer != "dev" && clientVer != "" && clientVer != "dev" && clientVer != serverVer {
-		return fiber.NewError(fiber.StatusBadRequest, "client outdated: please download version "+s.Version)
+	if r.ClientVersion != "" && s.versionMismatch(r.ClientVersion) {
+		return fiber.NewError(fiber.StatusBadRequest, s.outdatedMessage())
 	}
 	// Reject early if this login or source IP is locked out from too
 	// many failures.

@@ -233,6 +233,7 @@ func (c *Client) sendOnce(build func() (*http.Request, error)) (*http.Response, 
 	}
 	tok := c.Token()
 	req.Header.Set("X-Client", "desktop")
+	req.Header.Set("X-Client-Version", c.version) // checked by /api/files
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}

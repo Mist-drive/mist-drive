@@ -12,6 +12,9 @@ func TestListFilesRevalidatesWithETag(t *testing.T) {
 	var version, bodies, notModified atomic.Int32
 	version.Store(1)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Client") != "desktop" || r.Header.Get("X-Client-Version") != "dev" {
+			t.Errorf("client headers = %q %q", r.Header.Get("X-Client"), r.Header.Get("X-Client-Version"))
+		}
 		v := version.Load()
 		etag := fmt.Sprintf(`"v%d"`, v)
 		if r.Header.Get("If-None-Match") == etag {

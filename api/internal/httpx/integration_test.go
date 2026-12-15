@@ -1148,3 +1148,43 @@ func TestIntegration_Trash(t *testing.T) {
 		t.Fatalf("purge: used %d -> %d, trash=%v", before.UsedBytes, after.UsedBytes, trash())
 	}
 }
+
+func TestIntegration_OutdatedDesktopCannotList(t *testing.T) {
+	f := newFixture(t, 50<<20)
+	list := func(client, version string) int {
+		req, _ := http.NewRequest("GET", "/api/files?prefix=", nil)
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		if client != "" {
+			req.Header.Set("X-Client", client)
+		}
+		if version != "" {
+			req.Header.Set("X-Client-Version", version)
+		}
+		resp, err := f.app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	f.srv.Version = "v1.2.3"
+	for _, tc := range []struct {
+		client, version string
+		want            int
+	}{
+		{"desktop", "1.2.3", 200},
+		{"desktop", "v1.2.3", 200},
+		{"desktop", "dev", 200},
+		{"desktop", "1.2.2", 401},
+		{"desktop", "", 401}, // predates the header
+		{"web", "", 200},
+		{"", "", 200},
+	} {
+		if got := list(tc.client, tc.version); got != tc.want {
+			t.Errorf("%q %q: want %d, got %d", tc.client, tc.version, tc.want, got)
+		}
+	}
+	f.srv.Version = "dev"
+	if got := list("desktop", ""); got != 200 {
+		t.Errorf("dev server: want 200, got %d", got)
+	}
+}

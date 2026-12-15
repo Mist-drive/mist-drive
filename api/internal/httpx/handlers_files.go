@@ -100,6 +100,13 @@ func (s *Server) recountUsedBytes(ctx context.Context, uid, bucket string) (tota
 }
 
 func (s *Server) listFiles(c *fiber.Ctx) error {
+	// Login checks the version once, but a session outlives server updates.
+	// The sync engine lists first and aborts its pass on error, so this keeps
+	// an outdated desktop from touching any file. No version header = a desktop
+	// older than this check. 401 so it falls back to its login screen.
+	if c.Get("X-Client") == "desktop" && s.versionMismatch(c.Get("X-Client-Version")) {
+		return fiber.NewError(fiber.StatusUnauthorized, s.outdatedMessage())
+	}
 	u, err := s.currentUser(c)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnauthorized, "no user")
