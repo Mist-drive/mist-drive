@@ -21,6 +21,8 @@ export function DownloadFile(arg1:string):Promise<string>;
 
 export function DownloadFolder(arg1:string):Promise<string>;
 
+export function EmptyTrash():Promise<void>;
+
 export function GetFeatures():Promise<apiclient.Features>;
 
 export function GetSettings():Promise<settings.Settings>;
@@ -30,6 +32,8 @@ export function GetVersion():Promise<string>;
 export function ListEnvironments():Promise<Array<string>>;
 
 export function ListFiles():Promise<apiclient.ListResponse>;
+
+export function ListTrash():Promise<apiclient.TrashResponse>;
 
 export function Login(arg1:string,arg2:string,arg3:string,arg4:string,arg5:boolean,arg6:boolean):Promise<main.LoginResponse>;
 
@@ -47,6 +51,8 @@ export function PickFolderForUpload(arg1:string):Promise<Array<main.LocalFile>>;
 
 export function PreviewFile(arg1:string):Promise<apiclient.PreviewResult>;
 
+export function PurgeTrash(arg1:string,arg2:number):Promise<void>;
+
 export function RecomputeUsage():Promise<number>;
 
 export function RemoveSyncFolder(arg1:number):Promise<void>;
@@ -54,6 +60,8 @@ export function RemoveSyncFolder(arg1:number):Promise<void>;
 export function RenameFile(arg1:string,arg2:string):Promise<void>;
 
 export function RequestQuit():Promise<void>;
+
+export function RestoreTrash(arg1:string,arg2:number):Promise<void>;
 
 export function SaveSettings(arg1:settings.Settings):Promise<void>;
 

@@ -292,8 +292,15 @@ func TestIntegration_UploadDownloadDeleteFlow(t *testing.T) {
 		t.Fatalf("delete: %d", rmResp.StatusCode)
 	}
 	u, _ = f.store.GetByID(f.user.ID)
+	if u.UsedBytes != size {
+		t.Fatalf("usedBytes after delete=%d want %d (trash counts)", u.UsedBytes, size)
+	}
+	if r := f.do(t, "DELETE", "/api/trash?all=true", nil); r.StatusCode != 200 {
+		t.Fatalf("empty trash: %d", r.StatusCode)
+	}
+	u, _ = f.store.GetByID(f.user.ID)
 	if u.UsedBytes != 0 {
-		t.Fatalf("usedBytes after delete=%d want 0", u.UsedBytes)
+		t.Fatalf("usedBytes after purge=%d want 0", u.UsedBytes)
 	}
 }
 
@@ -983,8 +990,8 @@ func TestIntegration_SyncedFolderLock(t *testing.T) {
 		return f.do(t, "POST", "/api/files/rename", map[string]any{"path": path, "newName": "renamed"}).StatusCode
 	}
 
-	for _, q := range []string{"key=Docs/a.txt", "key=/Docs/a.txt", "key=Docs/.mistsync", "prefix=Docs/", "prefix=Docs/sub/", "prefix=Do"} {
-		if got := del(q, ""); got != 409 && got != 404 {
+	for _, q := range []string{"key=Docs/a.txt", "key=/Docs/a.txt", "key=Docs/.mistsync", "prefix=Docs/", "prefix=Docs/sub/", "prefix=Docs", "prefix=/"} {
+		if got := del(q, ""); got != 409 && got != 404 && got != 400 {
 			t.Errorf("DELETE %s: want refused, got %d", q, got)
 		}
 	}
@@ -1021,5 +1028,123 @@ func TestIntegration_SyncedFolderLock(t *testing.T) {
 	}
 	if got := del("prefix=Docs/", ""); got != 200 {
 		t.Errorf("delete after unlock: want 200, got %d", got)
+	}
+}
+
+func TestIntegration_Trash(t *testing.T) {
+	f := newFixture(t, 50<<20)
+	ctx, bucket := context.Background(), f.user.Bucket()
+	put := func(key, data string) {
+		t.Helper()
+		if err := f.s3c.PutObject(ctx, bucket, key, bytes.NewReader([]byte(data)), int64(len(data)), "text/plain", map[string]string{"mist-source-size": "42"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(key string) string {
+		t.Helper()
+		rc, err := f.s3c.GetObject(ctx, bucket, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rc.Close()
+		b, err := io.ReadAll(rc)
+		if err != nil {
+			t.Fatalf("read %s: %v", key, err)
+		}
+		return string(b)
+	}
+	want := func(method, path string, body any, status int) {
+		t.Helper()
+		if r := f.do(t, method, path, body); r.StatusCode != status {
+			b, _ := io.ReadAll(r.Body)
+			t.Fatalf("%s %s: want %d, got %d %s", method, path, status, r.StatusCode, b)
+		}
+	}
+	type item struct {
+		Path      string `json:"path"`
+		Size      int64  `json:"size"`
+		DeletedAt int64  `json:"deletedAt"`
+	}
+	trash := func() []item {
+		t.Helper()
+		var out struct {
+			Items []item `json:"items"`
+		}
+		if err := json.NewDecoder(f.do(t, "GET", "/api/trash", nil).Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out.Items
+	}
+	visible := func() int {
+		t.Helper()
+		var out struct {
+			Objects []s3x.ObjectInfo `json:"objects"`
+		}
+		if err := json.NewDecoder(f.do(t, "GET", "/api/files", nil).Body).Decode(&out); err != nil {
+			t.Fatal(err)
+		}
+		return len(out.Objects)
+	}
+
+	put("Docs/a.txt", "v1")
+	put("Docs/sub/b.txt", "b")
+	if err := f.s3c.PutEmptyObject(ctx, bucket, "Docs/.keep"); err != nil {
+		t.Fatal(err)
+	}
+	want("POST", "/api/files/recompute-usage", nil, 200)
+
+	// Folder delete: files to trash, markers gone, nothing left visible.
+	want("DELETE", "/api/files?prefix=Docs/", nil, 200)
+	if got := trash(); len(got) != 2 || visible() != 0 {
+		t.Fatalf("after delete: trash=%v visible=%d", got, visible())
+	}
+	// Same path deleted twice: both versions are kept.
+	time.Sleep(2 * time.Millisecond)
+	put("Docs/a.txt", "v2")
+	want("POST", "/api/files/recompute-usage", nil, 200)
+	want("DELETE", "/api/files?key=Docs/a.txt", nil, 200)
+	if got := trash(); len(got) != 3 {
+		t.Fatalf("two versions: %v", got)
+	}
+
+	// The trash is only reachable through its own endpoints.
+	want("DELETE", "/api/files?prefix=.trash/", nil, 400)
+	want("POST", "/api/files/mkdir", map[string]any{"path": ".trash/x"}, 400)
+	want("POST", "/api/files/upload/init", map[string]any{"key": ".trash/x", "size": 1}, 400)
+	want("POST", "/api/files/rename", map[string]any{"path": ".trash", "newName": "x"}, 400)
+	want("DELETE", "/api/trash", nil, 400) // a missing path must not empty it
+
+	// Folder restore takes the newest version and never overwrites.
+	put("Docs/sub/b.txt", "current")
+	want("POST", "/api/files/recompute-usage", nil, 200)
+	want("POST", "/api/trash/restore", map[string]any{"path": "Docs"}, 200)
+	if got := read("Docs/a.txt"); got != "v2" {
+		t.Fatalf("restored a.txt = %q", got)
+	}
+	if got := read("Docs/sub/b.txt"); got != "current" {
+		t.Fatalf("restore overwrote b.txt: %q", got)
+	}
+	aside := "Docs/sub/b (restored " + time.Now().Format("2006-01-02") + ").txt"
+	if got := read(aside); got != "b" {
+		t.Fatalf("aside copy = %q", got)
+	}
+	if o, err := f.s3c.Stat(ctx, bucket, "Docs/a.txt"); err != nil || o.SourceSize != 42 {
+		t.Fatalf("metadata lost: %+v err=%v", o, err)
+	}
+
+	// Older version left in trash: restore it alone, then purge the rest.
+	left := trash()
+	if len(left) != 1 || left[0].Path != "Docs/a.txt" {
+		t.Fatalf("left = %v", left)
+	}
+	want("POST", "/api/trash/restore", map[string]any{"path": left[0].Path, "at": left[0].DeletedAt}, 200)
+	want("POST", "/api/trash/restore", map[string]any{"path": left[0].Path, "at": left[0].DeletedAt}, 404)
+	before, _ := f.store.GetByID(f.user.ID)
+	want("DELETE", "/api/files?key=Docs/sub/b.txt", nil, 200)
+	left = trash()
+	want("DELETE", fmt.Sprintf("/api/trash?path=%s&at=%d", left[0].Path, left[0].DeletedAt), nil, 200)
+	after, _ := f.store.GetByID(f.user.ID)
+	if before.UsedBytes-after.UsedBytes != int64(len("current")) || len(trash()) != 0 {
+		t.Fatalf("purge: used %d -> %d, trash=%v", before.UsedBytes, after.UsedBytes, trash())
 	}
 }

@@ -95,8 +95,8 @@ func NewApp(ver, githubURL string) *App {
 		a.engine.Nudge()
 		if a.ctx != nil {
 			switch eventType {
-			case "rename-error":
-				runtime.EventsEmit(a.ctx, "rename-error", message, path)
+			case "rename-error", "trash-error":
+				runtime.EventsEmit(a.ctx, eventType, message, path)
 			default:
 				runtime.EventsEmit(a.ctx, "files-changed")
 			}
@@ -326,16 +326,26 @@ func (a *App) CreateFolder(path string) error {
 	return a.api.CreateFolder(path)
 }
 
-// DeleteFile removes a file. Refused by the server in synced folders.
+// DeleteFile moves a file to the trash. Refused by the server in synced folders.
 func (a *App) DeleteFile(key string) error {
 	return a.api.DeleteFile(key)
 }
 
-// DeleteFolder removes everything under prefix. Refused by the server when it
+// DeleteFolder moves everything under prefix to the trash. Refused by the server when it
 // touches a synced folder.
 func (a *App) DeleteFolder(prefix string) error {
 	return a.api.DeleteFolder(prefix)
 }
+
+func (a *App) ListTrash() (apiclient.TrashResponse, error) { return a.api.ListTrash() }
+
+// RestoreTrash restores one item (at > 0) or a whole folder (at == 0).
+func (a *App) RestoreTrash(path string, at int64) error { return a.api.RestoreTrash(path, at) }
+
+// PurgeTrash permanently deletes one item (at > 0) or a whole folder (at == 0).
+func (a *App) PurgeTrash(path string, at int64) error { return a.api.PurgeTrash(path, at) }
+
+func (a *App) EmptyTrash() error { return a.api.EmptyTrash() }
 
 // LocalFile is the JS-visible result of a file/folder pick. Key is the
 // intended remote path; Size is the local file size in bytes (used by the
@@ -612,6 +622,10 @@ func (a *App) AddSyncFolder() (settings.SyncFolder, error) {
 	})
 	if err != nil || dir == "" {
 		return settings.SyncFolder{}, err
+	}
+	// Dot folders are config/app data, and ".trash" is reserved on the server.
+	if name := filepath.Base(dir); strings.HasPrefix(name, ".") {
+		return settings.SyncFolder{}, fmt.Errorf("folder %s can't be synced: its name starts with a dot", name)
 	}
 	s := a.settings.Get()
 	// Reject duplicates on the same local path — two mappings fighting

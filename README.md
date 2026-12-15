@@ -17,6 +17,7 @@ A self-hosted personal drive. Upload, organise, preview, and sync your files —
 - **Per-user quotas** — configurable storage limit per account, shown in real time
 - **Background compression** — optional server-side re-compression of uploaded ZIPs and JPEGs (opt-in, off by default)
 - **Email notifications** — new IP login alert and failed login alert via any SMTP relay (optional)
+- **Trash**: deleted files can be restored until you empty it (counts in your quota)
 - **Admin panel** — create/delete users, set quotas, view storage usage
 - **Single binary** — the API embeds the built SPA; one container to run, no separate web server
 

@@ -5,6 +5,7 @@ import { apiclient } from '../../wailsjs/go/models'
 import Logo from '@shared/components/Logo'
 import Files from './Files'
 import SyncPanel from './Sync'
+import Trash from './Trash'
 import { useTranslation } from '@shared/lib/i18n'
 
 type Props = {
@@ -13,7 +14,7 @@ type Props = {
   onLogout: () => Promise<void>
 }
 
-type Tab = 'files' | 'sync'
+type Tab = 'files' | 'sync' | 'trash'
 
 export default function Home({ user: initial, features, onLogout }: Props) {
   const { t } = useTranslation()
@@ -50,6 +51,7 @@ export default function Home({ user: initial, features, onLogout }: Props) {
         <Logo version={version || undefined} />
         <button style={tabStyle('files')} onClick={() => setTab('files')}>{t('desktop.filesTab')}</button>
         <button style={tabStyle('sync')} onClick={() => setTab('sync')}>{t('desktop.syncTab')}</button>
+        <button style={tabStyle('trash')} onClick={() => setTab('trash')}>{t('nav.trash')}</button>
         <button style={tabStyle('files')} onClick={() => OpenWebApp()}>{t('desktop.openWeb')}</button>
         <div className="spacer" />
         <span className="muted">{user.login}</span>
@@ -58,6 +60,7 @@ export default function Home({ user: initial, features, onLogout }: Props) {
       <div className="layout">
         {tab === 'files' && <Files onQuotaChange={refreshQuota} user={user} />}
         {tab === 'sync' && <SyncPanel />}
+        {tab === 'trash' && <Trash onQuotaChange={refreshQuota} />}
       </div>
     </div>
   )

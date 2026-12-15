@@ -34,6 +34,10 @@ export function DownloadFolder(arg1) {
   return window['go']['main']['App']['DownloadFolder'](arg1);
 }
 
+export function EmptyTrash() {
+  return window['go']['main']['App']['EmptyTrash']();
+}
+
 export function GetFeatures() {
   return window['go']['main']['App']['GetFeatures']();
 }
@@ -52,6 +56,10 @@ export function ListEnvironments() {
 
 export function ListFiles() {
   return window['go']['main']['App']['ListFiles']();
+}
+
+export function ListTrash() {
+  return window['go']['main']['App']['ListTrash']();
 }
 
 export function Login(arg1, arg2, arg3, arg4, arg5, arg6) {
@@ -86,6 +94,10 @@ export function PreviewFile(arg1) {
   return window['go']['main']['App']['PreviewFile'](arg1);
 }
 
+export function PurgeTrash(arg1, arg2) {
+  return window['go']['main']['App']['PurgeTrash'](arg1, arg2);
+}
+
 export function RecomputeUsage() {
   return window['go']['main']['App']['RecomputeUsage']();
 }
@@ -100,6 +112,10 @@ export function RenameFile(arg1, arg2) {
 
 export function RequestQuit() {
   return window['go']['main']['App']['RequestQuit']();
+}
+
+export function RestoreTrash(arg1, arg2) {
+  return window['go']['main']['App']['RestoreTrash'](arg1, arg2);
 }
 
 export function SaveSettings(arg1) {

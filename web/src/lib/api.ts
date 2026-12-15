@@ -1,5 +1,6 @@
 export type { PreviewResult } from '@shared/components/PreviewContent'
 import type { PreviewResult } from '@shared/components/PreviewContent'
+import type { TrashItem } from '@shared/components/TrashView'
 import { startLoading, endLoading } from '@shared/lib/loading'
 export { onLoading } from '@shared/lib/loading'
 
@@ -147,7 +148,7 @@ async function authFetch(path: string, init: RequestInit = {}): Promise<Response
 // visible again to avoid wasting a socket on backgrounded tabs.
 export type EventMsg =
   | { type: 'files-changed' }
-  | { type: 'rename-error'; message: string; path: string }
+  | { type: 'rename-error' | 'trash-error'; message: string; path: string }
 
 export type ListResponse = {
   objects: ObjectInfo[]
@@ -360,10 +361,18 @@ export const api = {
   deleteFile: (key: string) =>
     req<{ ok: boolean }>(`/api/files?key=${encodeURIComponent(key)}`, { method: 'DELETE' }),
   deleteFolder: (prefix: string) =>
-    req<{ ok: boolean; count: number; freed: number }>(
+    req<{ ok: boolean; count: number }>(
       `/api/files?prefix=${encodeURIComponent(prefix)}`,
       { method: 'DELETE' },
     ),
+  trash: {
+    list: () => req<{ items: TrashItem[]; processing: string[] }>('/api/trash'),
+    restore: (path: string, at: number) =>
+      req<{ ok: boolean }>('/api/trash/restore', { method: 'POST', body: JSON.stringify({ path, at }) }),
+    purge: (path: string, at: number) =>
+      req<{ ok: boolean }>(`/api/trash?path=${encodeURIComponent(path)}${at ? `&at=${at}` : ''}`, { method: 'DELETE' }),
+    empty: () => req<{ ok: boolean }>('/api/trash?all=true', { method: 'DELETE' }),
+  },
   download: (key: string) =>
     req<{ url: string }>(`/api/files/download?key=${encodeURIComponent(key)}`),
   // Folder-as-zip download. The stream must be saved by the browser via

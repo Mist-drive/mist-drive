@@ -49,6 +49,9 @@ func (s *Server) uploadInit(c *fiber.Ctx) error {
 	if r.Key == "" || hasDotDotSegment(r.Key) {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid key")
 	}
+	if inTrash(r.Key) {
+		return errTrashPath()
+	}
 	if s.isProcessingBlocked(u.ID, r.Key) {
 		return fiber.NewError(fiber.StatusConflict, "destination is currently being processed")
 	}

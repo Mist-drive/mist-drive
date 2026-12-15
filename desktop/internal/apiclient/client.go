@@ -510,6 +510,43 @@ func (c *Client) DeleteFileIfMatch(key, etag string) error {
 	return c.doIfMatch("DELETE", "/api/files?key="+urlEscape(key), etag, nil, nil)
 }
 
+// TrashItem is a deleted file. Path is where it came from; Path + DeletedAt
+// identify it (the same path can be deleted several times).
+type TrashItem struct {
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	DeletedAt int64  `json:"deletedAt"` // unix ms
+}
+
+type TrashResponse struct {
+	Items      []TrashItem `json:"items"`
+	Processing []string    `json:"processing"`
+}
+
+func (c *Client) ListTrash() (TrashResponse, error) {
+	var r TrashResponse
+	err := c.do("GET", "/api/trash", nil, &r)
+	return r, err
+}
+
+// RestoreTrash restores one item (at > 0) or a folder (at == 0).
+func (c *Client) RestoreTrash(path string, at int64) error {
+	return c.do("POST", "/api/trash/restore", map[string]any{"path": path, "at": at}, nil)
+}
+
+// PurgeTrash permanently deletes one item (at > 0) or a folder (at == 0).
+func (c *Client) PurgeTrash(path string, at int64) error {
+	q := "/api/trash?path=" + urlEscape(path)
+	if at > 0 {
+		q += fmt.Sprintf("&at=%d", at)
+	}
+	return c.do("DELETE", q, nil, nil)
+}
+
+func (c *Client) EmptyTrash() error {
+	return c.do("DELETE", "/api/trash?all=true", nil, nil)
+}
+
 func (c *Client) CreateFolder(path string) error {
 	return c.do("POST", "/api/files/mkdir", map[string]string{"path": path}, nil)
 }

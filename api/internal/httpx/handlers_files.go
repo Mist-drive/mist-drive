@@ -112,6 +112,7 @@ func (s *Server) listFiles(c *fiber.Ctx) error {
 	if err != nil {
 		return s.serverError("files: list objects", err)
 	}
+	objs, _ = splitTrash(objs)
 	return c.JSON(fiber.Map{
 		"objects":    objs,
 		"processing": s.listProcessing(u.ID),
@@ -132,6 +133,9 @@ func (s *Server) mkdir(c *fiber.Ctx) error {
 	if hasDotDotSegment(body.Path) {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid path")
 	}
+	if inTrash(body.Path) {
+		return errTrashPath()
+	}
 	key := strings.Trim(body.Path, "/") + "/.keep"
 	prefix := strings.Trim(body.Path, "/")
 	if s.isProcessingBlocked(u.ID, prefix) {
@@ -144,79 +148,97 @@ func (s *Server) mkdir(c *fiber.Ctx) error {
 	return c.JSON(fiber.Map{"ok": true})
 }
 
+// deleteFile moves a file (key) or folder (prefix) to the trash.
 func (s *Server) deleteFile(c *fiber.Ctx) error {
 	u, err := s.currentUser(c)
 	if err != nil {
 		return fiber.NewError(fiber.StatusUnauthorized, "no user")
 	}
-	key := c.Query("key")
-	prefix := c.Query("prefix")
+	// Cloned: fiber reuses the request buffer, the moves can outlive the request.
+	key, prefix := strings.Clone(c.Query("key")), strings.Clone(c.Query("prefix"))
 	if key == "" && prefix == "" {
 		return fiber.NewError(fiber.StatusBadRequest, "missing key or prefix")
 	}
 	if hasDotDotSegment(key) || hasDotDotSegment(prefix) {
 		return fiber.NewError(fiber.StatusBadRequest, "invalid key or prefix")
 	}
-
-	if key != "" && s.isProcessingBlocked(u.ID, key) {
-		return fiber.NewError(fiber.StatusConflict, "resource is currently being processed")
-	}
-	if prefix != "" && s.isProcessingBlocked(u.ID, strings.TrimSuffix(prefix, "/")) {
-		return fiber.NewError(fiber.StatusConflict, "resource is currently being processed")
-	}
-
-	var freed int64
-	var count int
-
 	if prefix != "" {
-		// Always refused in synced folders: the sync engine deletes file by file.
-		if err := s.rejectSynced(c, u, prefix); err != nil {
+		return s.deletePrefix(c, u, prefix)
+	}
+	return s.deleteKey(c, u, key)
+}
+
+func (s *Server) deletePrefix(c *fiber.Ctx, u *users.User, prefix string) error {
+	// Always a whole folder: a bare "Do" must not match "Docs/".
+	prefix = normPrefix(prefix + "/")
+	if prefix == "" {
+		return fiber.NewError(fiber.StatusBadRequest, "invalid key or prefix")
+	}
+	if inTrash(prefix) {
+		return errTrashPath()
+	}
+	folder := strings.TrimSuffix(prefix, "/")
+	if s.isProcessingBlocked(u.ID, folder) {
+		return fiber.NewError(fiber.StatusConflict, "resource is currently being processed")
+	}
+	// Always refused in synced folders: the sync engine deletes file by file.
+	if err := s.rejectSynced(c, u, prefix); err != nil {
+		return err
+	}
+	objs, err := s.S3.ListObjects(c.Context(), u.Bucket(), prefix)
+	if err != nil {
+		return s.serverError("files: delete list objects", err)
+	}
+	now := time.Now()
+	var markers []string
+	var moves []objectMove
+	for _, o := range objs {
+		if isMarkerKey(o.Key) {
+			markers = append(markers, o.Key)
+		} else {
+			moves = append(moves, objectMove{src: o, dst: trashKey(now, o.Key)})
+		}
+	}
+	if err := s.S3.RemoveObjects(c.Context(), u.Bucket(), markers); err != nil {
+		return s.serverError("files: delete remove markers", err)
+	}
+	return s.runMoves(c, u.ID, u.Bucket(), folder, trashUIWait, moves)
+}
+
+func (s *Server) deleteKey(c *fiber.Ctx, u *users.User, key string) error {
+	if inTrash(key) {
+		return errTrashPath()
+	}
+	if s.isProcessingBlocked(u.ID, key) {
+		return fiber.NewError(fiber.StatusConflict, "resource is currently being processed")
+	}
+	obj, err := s.S3.Stat(c.Context(), u.Bucket(), key)
+	if err != nil {
+		return fiber.NewError(fiber.StatusNotFound, "not found")
+	}
+	// In a synced folder the caller must name the version it deletes: the
+	// sync engine does, a plain delete doesn't.
+	wait := trashUIWait
+	if want := ifMatch(c); want == "" {
+		if err := s.rejectSynced(c, u, key+"/"); err != nil {
 			return err
 		}
-		// Recursive delete under prefix. Batch via RemoveObjects — one
-		// request instead of N — and reconcile used bytes afterwards.
-		objs, err := s.S3.ListObjects(c.Context(), u.Bucket(), prefix)
-		if err != nil {
-			return s.serverError("files: delete list objects", err)
-		}
-		keys := make([]string, 0, len(objs))
-		for _, o := range objs {
-			keys = append(keys, o.Key)
-			freed += o.Size
-			count++
-		}
-		if err := s.S3.RemoveObjects(c.Context(), u.Bucket(), keys); err != nil {
-			return s.serverError("files: delete remove objects", err)
-		}
+	} else if want != obj.ETag {
+		return fiber.NewError(fiber.StatusPreconditionFailed, "file changed since last sync")
 	} else {
-		obj, err := s.S3.Stat(c.Context(), u.Bucket(), key)
-		if err != nil {
-			return fiber.NewError(fiber.StatusNotFound, "not found")
-		}
-		// In a synced folder the caller must name the version it deletes: the
-		// sync engine does, a plain delete doesn't.
-		if want := ifMatch(c); want == "" {
-			if err := s.rejectSynced(c, u, key+"/"); err != nil {
-				return err
-			}
-		} else if want != obj.ETag {
-			return fiber.NewError(fiber.StatusPreconditionFailed, "file changed since last sync")
-		}
-		if err := s.S3.RemoveObject(c.Context(), u.Bucket(), key); err != nil {
-			return s.serverError("files: delete remove object", err)
-		}
-		freed = obj.Size
-		count = 1
+		// The engine must not see success before the file is really gone: it
+		// would find it listed on its next pass and download it again.
+		wait = 0
 	}
-
-	// freed is already exact — it came from the same Stat/ListObjects
-	// call that drove the actual deletion above — so apply it as a delta
-	// instead of paying for a second full-bucket listing (recountUsedBytes)
-	// just to recompute the same number. recountUsedBytes stays reserved
-	// for recomputeUsage, which exists precisely to catch drift.
-	_ = s.Users.AddUsedBytes(u.ID, -freed)
-	s.publishChange(u.ID)
-	return c.JSON(fiber.Map{"ok": true, "count": count, "freed": freed})
+	if isMarkerKey(key) {
+		if err := s.S3.RemoveObject(c.Context(), u.Bucket(), key); err != nil {
+			return s.serverError("files: delete marker", err)
+		}
+		s.publishChange(u.ID)
+		return c.JSON(fiber.Map{"ok": true, "count": 1})
+	}
+	obj.Key = key
+	return s.runMoves(c, u.ID, u.Bucket(), key, wait, []objectMove{{src: obj, dst: trashKey(time.Now(), key)}})
 }
 
 // recomputeUsage re-derives the caller's usedBytes from an authoritative
@@ -306,6 +328,7 @@ func (s *Server) streamZip(c *fiber.Ctx, u *users.User, prefix string) error {
 	if err != nil {
 		return s.serverError("files: zip list objects", err)
 	}
+	objs, _ = splitTrash(objs)
 	if len(objs) == 0 {
 		return fiber.NewError(fiber.StatusNotFound, "no objects under prefix")
 	}
@@ -332,7 +355,7 @@ func (s *Server) streamZip(c *fiber.Ctx, u *users.User, prefix string) error {
 		zw := zip.NewWriter(w)
 		defer zw.Close()
 		for _, o := range objs {
-			if strings.HasSuffix(o.Key, "/.keep") || strings.HasSuffix(o.Key, syncMarkerSuffix) {
+			if isMarkerKey(o.Key) {
 				continue
 			}
 			rel := strings.TrimPrefix(o.Key, prefix)
@@ -398,6 +421,9 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 	newPath := newName
 	if parent != "" {
 		newPath = parent + "/" + newName
+	}
+	if inTrash(oldPath) || inTrash(newPath) {
+		return errTrashPath()
 	}
 	if oldPath == newPath {
 		return c.JSON(fiber.Map{"ok": true})

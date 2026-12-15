@@ -25,7 +25,8 @@ var listBootNonce = strconv.FormatInt(time.Now().UnixNano(), 36)
 
 type cachedList struct {
 	version uint64
-	objects []s3x.ObjectInfo
+	objects []s3x.ObjectInfo // without the trash
+	trash   []s3x.ObjectInfo
 	at      time.Time
 }
 
@@ -85,7 +86,8 @@ func (s *Server) rootListing(ctx context.Context, uid, bucket string) (cachedLis
 	if err != nil {
 		return cachedList{}, fmt.Errorf("list bucket: %w", err)
 	}
-	entry := cachedList{version: version, objects: objs, at: now}
+	files, trash := splitTrash(objs)
+	entry := cachedList{version: version, objects: files, trash: trash, at: now}
 	if s.Events != nil { // without events nothing would invalidate it
 		s.lists.put(uid, entry)
 	}

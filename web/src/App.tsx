@@ -8,6 +8,7 @@ import Login from './pages/Login'
 import Files from './pages/Files'
 import Admin from './pages/Admin'
 import Settings from './pages/Settings'
+import Trash from './pages/Trash'
 import { useTranslation } from '@shared/lib/i18n'
 
 function Background() {
@@ -31,6 +32,7 @@ function Nav({ version }: { version: string }) {
     <div className="navbar">
       <Logo version={version || undefined} />
       <a href="/files" style={loc.pathname.startsWith('/files') ? activeStyle : undefined}>{t('nav.files')}</a>
+      <a href="/trash" style={loc.pathname.startsWith('/trash') ? activeStyle : undefined}>{t('nav.trash')}</a>
       {u.role === 'admin' && (
         <a href="/admin" style={loc.pathname.startsWith('/admin') ? activeStyle : undefined}>{t('nav.admin')}</a>
       )}
@@ -62,6 +64,7 @@ export default function App() {
           <Routes>
             <Route path="/login" element={<Login version={version || undefined} />} />
             <Route path="/files" element={<Protected><Files /></Protected>} />
+            <Route path="/trash" element={<Protected><Trash /></Protected>} />
             <Route path="/admin" element={<Protected><Admin /></Protected>} />
             <Route path="/settings" element={<Protected><Settings /></Protected>} />
             <Route path="*" element={<Navigate to="/files" replace />} />

@@ -35,14 +35,28 @@
     "modified": "Modified",
     "deleteTitle": "Delete file",
     "deleteFolderTitle": "Delete folder",
-    "deleteConfirm": "Delete {{key}}? This cannot be undone.",
-    "deleteFolderConfirm": "Delete {{path}}/ and everything inside it? This cannot be undone.",
+    "deleteConfirm": "Move {{key}} to the trash?",
+    "deleteFolderConfirm": "Move {{path}}/ and everything inside it to the trash?",
     "quotaExceeded": "Quota exceeded — remaining uploads cancelled.",
     "renameError": "Rename failed for \"{{path}}\": {{message}}",
+    "trashError": "Delete or restore failed for \"{{path}}\": {{message}}",
     "syncRoot": "Synced by a desktop app",
     "syncLocked": "Synced folder: rename or delete from your computer",
     "syncRootRename": "Sync root — cannot rename",
     "syncRootDelete": "Sync root — cannot delete"
+  },
+  "trash": {
+    "restore": "Restore",
+    "purge": "Delete permanently",
+    "purgeTitle": "Delete permanently",
+    "purgeConfirm": "Permanently delete {{path}}? This cannot be undone.",
+    "purgeFolderConfirm": "Permanently delete {{path}}/ and everything in it from the trash? This cannot be undone.",
+    "empty": "Empty trash",
+    "emptyConfirm_one": "Permanently delete {{count}} file? This cannot be undone.",
+    "emptyConfirm_other": "Permanently delete {{count}} files? This cannot be undone.",
+    "isEmpty": "Trash is empty",
+    "deletedAt": "Deleted",
+    "quotaHint": "counts in your quota"
   },
   "storage": {
     "used": "used",
@@ -146,6 +160,7 @@
   },
   "nav": {
     "files": "Files",
+    "trash": "Trash",
     "settings": "Settings",
     "admin": "Admin",
     "logout": "Logout"

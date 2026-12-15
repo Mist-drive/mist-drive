@@ -75,6 +75,9 @@ export default function Files() {
       if (e.type === 'rename-error') {
         setRenameErr(t('files.renameError', { path: e.path, message: e.message }))
         refresh()
+      } else if (e.type === 'trash-error') {
+        setRenameErr(t('files.trashError', { path: e.path, message: e.message }))
+        refresh()
       } else {
         refresh()
       }

@@ -28,6 +28,7 @@ type Type string
 const (
 	FilesChanged Type = "files-changed"
 	RenameError  Type = "rename-error"
+	TrashError   Type = "trash-error"
 )
 
 // CoalesceWindow is the trailing-debounce delay applied to Publish.

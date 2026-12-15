@@ -4,6 +4,7 @@
 //	handlers_auth.go   — login, me
 //	handlers_refresh.go — refresh sessions (web), logout
 //	handlers_files.go  — list, delete, download(-zip)
+//	trash.go           — trash list, restore, purge
 //	handlers_upload.go — multipart init/complete/abort
 //	handlers_admin.go  — user CRUD
 //	handlers_ws.go     — websocket push channel
@@ -192,6 +193,11 @@ func (s *Server) Register(app *fiber.App) {
 	files.Post("/recompute-usage", s.recomputeUsage)
 	files.Get("/preview", s.previewFile)
 
+	trash := api.Group("/trash")
+	trash.Get("/", s.listTrash)
+	trash.Post("/restore", s.restoreTrash)
+	trash.Delete("/", s.purgeTrash)
+
 	totp := api.Group("/totp")
 	totp.Get("/setup", s.totpSetup)
 	totp.Post("/enable", s.totpEnable)
@@ -233,6 +239,10 @@ func (s *Server) publishChange(uid string) {
 func (s *Server) addProcessing(userID, prefix string) {
 	s.procMu.Lock()
 	defer s.procMu.Unlock()
+	s.addProcessingLocked(userID, prefix)
+}
+
+func (s *Server) addProcessingLocked(userID, prefix string) {
 	if s.processing == nil {
 		s.processing = make(map[string]map[string]bool)
 	}
@@ -240,6 +250,18 @@ func (s *Server) addProcessing(userID, prefix string) {
 		s.processing[userID] = make(map[string]bool)
 	}
 	s.processing[userID][prefix] = true
+}
+
+// tryProcessing marks prefix as processing unless it already is (or a parent
+// is), atomically so two identical requests can't both start.
+func (s *Server) tryProcessing(userID, prefix string) bool {
+	s.procMu.Lock()
+	defer s.procMu.Unlock()
+	if s.processingBlockedLocked(userID, prefix) {
+		return false
+	}
+	s.addProcessingLocked(userID, prefix)
+	return true
 }
 
 func (s *Server) removeProcessing(userID, prefix string) {
@@ -257,6 +279,10 @@ func (s *Server) removeProcessing(userID, prefix string) {
 func (s *Server) isProcessingBlocked(userID, key string) bool {
 	s.procMu.RLock()
 	defer s.procMu.RUnlock()
+	return s.processingBlockedLocked(userID, key)
+}
+
+func (s *Server) processingBlockedLocked(userID, key string) bool {
 	for prefix := range s.processing[userID] {
 		if key == prefix || strings.HasPrefix(key, prefix+"/") {
 			return true

@@ -105,6 +105,10 @@ export default function Files({ onQuotaChange, user }: Props) {
       setRenameErr(t('files.renameError', { path, message }))
       refresh()
     })
+    const unsubTrashErr = EventsOn('trash-error', (message: string, path: string) => {
+      setRenameErr(t('files.trashError', { path, message }))
+      refresh()
+    })
     const unsubProgress = EventsOn('upload-progress', (ev: { key: string; loaded: number; total: number; done: boolean }) => {
       if (cancelledKeysRef.current.has(ev.key)) return
       if (ev.done) {
@@ -126,7 +130,7 @@ export default function Files({ onQuotaChange, user }: Props) {
         }
       })
     })
-    return () => { unsubChange(); unsubErr(); unsubProgress() }
+    return () => { unsubChange(); unsubErr(); unsubTrashErr(); unsubProgress() }
   }, [])
 
   const toggle = (p: string) => setExpanded((e) => ({ ...e, [p]: !e[p] }))
