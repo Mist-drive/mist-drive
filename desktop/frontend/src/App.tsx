@@ -55,11 +55,7 @@ export default function App() {
   return (
     <ConfirmProvider>
       <LoadingBar />
-      <div className="background" aria-hidden>
-        <div className="gradient gradient-1" />
-        <div className="gradient gradient-2" />
-        <div className="gradient gradient-3" />
-      </div>
+      <div className="background" aria-hidden />
       {!user ? (
         <LoginScreen
           notice={notice}

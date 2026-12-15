@@ -7,11 +7,27 @@
   min-height: 100vh; color: var(--text-secondary);
 }
 
-/* Static logo dot — no pulse in desktop */
-.logo-dot { animation: none; }
-/* Static background gradients: WebKitGTK repaints the 600px blur(120px)
-   blobs every frame, pinning a CPU core. */
-.gradient { animation: none; }
+/* Wails renders without GPU on Linux, so every blur, shadow and animated
+   frame costs CPU. Keep this window flat and static. */
+*, *::before, *::after { transition: none !important; }
+.logo-dot, .modal-backdrop, .modal { animation: none; }
+.navbar, .modal-backdrop { backdrop-filter: none; }
+.modal-backdrop { background: rgba(5, 5, 10, 0.8); }
+.modal, .login-card { box-shadow: 0 4px 16px rgba(0, 0, 0, 0.5); }
+.progress > div, .loading-bar-inner { box-shadow: none; }
+button:hover { transform: none; box-shadow: none; opacity: .9; }
+button:disabled:hover { opacity: .5; }
+
+/* Same glow as the web blobs, without the blur filter. Absolute, not fixed:
+   a fixed layer forces a full repaint on every scroll step. */
+#root { position: relative; }
+.background {
+  position: absolute;
+  background:
+    radial-gradient(circle 420px at calc(100% - 200px) 100px, rgba(79, 195, 247, 0.13), transparent),
+    radial-gradient(circle 420px at 200px calc(100% - 100px), rgba(179, 136, 255, 0.13), transparent),
+    radial-gradient(circle 420px at calc(50% + 300px) calc(40% + 300px), rgba(129, 199, 132, 0.07), transparent);
+}
 
 /* Custom select dropdown arrow */
 select {

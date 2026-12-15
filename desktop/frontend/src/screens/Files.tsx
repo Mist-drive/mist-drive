@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { useConfirm } from '@shared/components/ConfirmDialog'
 import { useTranslation } from '@shared/lib/i18n'
 import { fmt } from '@shared/lib/format'
@@ -257,7 +257,7 @@ export default function Files({ onQuotaChange, user }: Props) {
 
   // Markers cover folders synced by other machines, settings cover ours before
   // its marker is uploaded (or while the folder is disabled).
-  const syncRoots = new Set([...localSyncRoots, ...syncRootsOf(files)])
+  const syncRoots = useMemo(() => new Set([...localSyncRoots, ...syncRootsOf(files)]), [localSyncRoots, files])
 
   const onPreview = async (key: string) => {
     setPreviewKey(key)
@@ -291,32 +291,43 @@ export default function Files({ onQuotaChange, user }: Props) {
   // Client-side search: case-insensitive substring match on the full
   // key. The whole listing is already in memory so there's no reason
   // to round-trip the API — mirrors the web UI's behavior.
-  const folderSet = new Set<string>()
-  for (const f of files) {
-    const parts = f.key.split('/').filter(Boolean)
-    for (let i = 1; i < parts.length; i++) folderSet.add(parts.slice(0, i).join('/'))
-  }
-  const totalFiles = files.filter(f => !isMarker(f.key)).length
-  const totalFolders = folderSet.size
+  const { totalFiles, totalFolders } = useMemo(() => {
+    const folderSet = new Set<string>()
+    for (const f of files) {
+      const parts = f.key.split('/').filter(Boolean)
+      for (let i = 1; i < parts.length; i++) folderSet.add(parts.slice(0, i).join('/'))
+    }
+    return { totalFiles: files.filter(f => !isMarker(f.key)).length, totalFolders: folderSet.size }
+  }, [files])
 
-  const q = query.trim().toLowerCase()
-  const filteredFiles = q
-    ? files.filter((f) => f.key.toLowerCase().includes(q))
-    : files
+  // Deferred so typing stays smooth while a large result list renders.
+  const q = useDeferredValue(query).trim().toLowerCase()
+  const filteredFiles = useMemo(
+    () => q ? files.filter((f) => f.key.toLowerCase().includes(q)) : files,
+    [files, q],
+  )
+  const tree = useMemo(() => buildTree(filteredFiles), [filteredFiles])
   // When a search is active, auto-expand every ancestor folder of a
   // match so hits are visible without manual clicking.
-  const effectiveExpanded = q
-    ? (() => {
-        const open: Record<string, boolean> = { ...expanded }
-        for (const f of filteredFiles) {
-          const parts = f.key.split('/').filter(Boolean)
-          for (let i = 1; i < parts.length; i++) {
-            open[parts.slice(0, i).join('/')] = true
-          }
-        }
-        return open
-      })()
-    : expanded
+  const effectiveExpanded = useMemo(() => {
+    if (!q) return expanded
+    const open: Record<string, boolean> = { ...expanded }
+    for (const f of filteredFiles) {
+      const parts = f.key.split('/').filter(Boolean)
+      for (let i = 1; i < parts.length; i++) {
+        open[parts.slice(0, i).join('/')] = true
+      }
+    }
+    return open
+  }, [q, filteredFiles, expanded])
+
+  // Upload progress re-renders this screen many times per second, the rows
+  // must not follow. Handlers are left out of the deps: they only use state
+  // listed here, setters and refs.
+  const rows = useMemo(
+    () => renderTree(tree, 0, effectiveExpanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, syncRoots, onPreview, downloadingKeys, t),
+    [tree, effectiveExpanded, processing, editingPath, editingValue, syncRoots, downloadingKeys, t],
+  )
 
   return (
     <>
@@ -389,9 +400,7 @@ export default function Files({ onQuotaChange, user }: Props) {
             <th></th>
           </tr>
         </thead>
-        <tbody>
-          {renderTree(buildTree(filteredFiles), 0, effectiveExpanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, syncRoots, onPreview, downloadingKeys, t)}
-        </tbody>
+        <tbody>{rows}</tbody>
       </table>
       <StorageStats
         usedBytes={user.usedBytes}
