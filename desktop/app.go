@@ -612,7 +612,7 @@ func (a *App) UploadFolderPicked(skipKeys []string) error {
 
 // AddSyncFolder opens a directory picker and appends the selection to
 // the sync folder list. The remote prefix is derived from the selected
-// folder's basename (e.g. /home/yann/Documents → "Documents/") so the
+// folder's basename (e.g. /home/user/Documents → "Documents/") so the
 // user doesn't have to understand the dual-path concept up front. If
 // that basename is already in use by another mapping we append a
 // numeric suffix ("Documents-2/") to keep them distinct.
