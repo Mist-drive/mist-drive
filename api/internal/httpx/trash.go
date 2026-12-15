@@ -13,7 +13,6 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/yann/mist-drive/api/internal/events"
-	"github.com/yann/mist-drive/api/internal/quota"
 	"github.com/yann/mist-drive/api/internal/s3x"
 )
 
@@ -90,10 +89,12 @@ type objectMove struct {
 // moveObject copies then removes. The source is only removed if it is still
 // the version that was copied, so a concurrent upload is never lost.
 func (s *Server) moveObject(ctx context.Context, bucket string, m objectMove) error {
-	if free := quota.DiskFree(s.Cfg.DataDir); free > 0 && m.src.Size >= free {
+	if !s.reserveDisk(m.src.Size) {
 		return errNoSpace
 	}
-	if err := s.S3.CopyObject(ctx, bucket, m.src.Key, m.dst); err != nil {
+	err := s.S3.CopyObject(ctx, bucket, m.src.Key, m.dst)
+	s.disk.Release(m.src.Size) // written (or failed): the real free space tells now
+	if err != nil {
 		return fmt.Errorf("move: %w", err)
 	}
 	now, err := s.S3.Stat(ctx, bucket, m.src.Key)

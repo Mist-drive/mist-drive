@@ -43,6 +43,7 @@ type Server struct {
 	S3            *s3x.Client
 	Uploads       *uploads.Store
 	Reservations  *quota.Reservations
+	disk          quota.DiskGuard // bytes being copied by trash moves and renames, all users
 	Events        *events.Hub
 	Log           *logger.Logger
 	Version       string
@@ -252,8 +253,8 @@ func (s *Server) addProcessingLocked(userID, prefix string) {
 	s.processing[userID][prefix] = true
 }
 
-// tryProcessing marks prefix as processing unless it already is (or a parent
-// is), atomically so two identical requests can't both start.
+// tryProcessing marks prefix as processing unless it, a parent or a child
+// already is, atomically so two identical requests can't both start.
 func (s *Server) tryProcessing(userID, prefix string) bool {
 	s.procMu.Lock()
 	defer s.procMu.Unlock()
@@ -262,6 +263,12 @@ func (s *Server) tryProcessing(userID, prefix string) bool {
 	}
 	s.addProcessingLocked(userID, prefix)
 	return true
+}
+
+// reserveDisk books size bytes for a server-side copy, false when the disk
+// can't hold it. The caller releases them with s.disk.Release.
+func (s *Server) reserveDisk(size int64) bool {
+	return s.disk.TryReserve(func() int64 { return quota.DiskFree(s.Cfg.DataDir) }, size)
 }
 
 func (s *Server) removeProcessing(userID, prefix string) {
@@ -282,9 +289,11 @@ func (s *Server) isProcessingBlocked(userID, key string) bool {
 	return s.processingBlockedLocked(userID, key)
 }
 
+// processingBlockedLocked also matches children: acting on a folder while a
+// file in it is being moved would copy that file twice.
 func (s *Server) processingBlockedLocked(userID, key string) bool {
 	for prefix := range s.processing[userID] {
-		if key == prefix || strings.HasPrefix(key, prefix+"/") {
+		if key == prefix || strings.HasPrefix(key, prefix+"/") || strings.HasPrefix(prefix, key+"/") {
 			return true
 		}
 	}

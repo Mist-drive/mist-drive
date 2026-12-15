@@ -12,7 +12,6 @@ import (
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/yann/mist-drive/api/internal/events"
-	"github.com/yann/mist-drive/api/internal/quota"
 	"github.com/yann/mist-drive/api/internal/s3x"
 	"github.com/yann/mist-drive/api/internal/users"
 )
@@ -440,8 +439,6 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 		return err
 	}
 
-	const renameMargin = 1 << 30 // 1 GiB safety buffer for the temporary copy
-
 	bucket := u.Bucket()
 	// Determine if source is a file or folder; collect children for folders.
 	src, statErr := s.S3.Stat(c.Context(), bucket, oldPath)
@@ -460,21 +457,6 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 		return fiber.NewError(fiber.StatusConflict, "resource is currently being processed")
 	}
 
-	// Disk space check: rename requires a temporary second copy of the data.
-	// Reject early if the server filesystem doesn't have enough free space.
-	if free := quota.DiskFree(s.Cfg.DataDir); free > 0 {
-		var copySize int64
-		if isFile {
-			copySize = src.Size
-		} else {
-			copySize = sumObjectSizes(folderObjs)
-		}
-		if copySize+renameMargin > free {
-			return fiber.NewError(fiber.StatusInsufficientStorage,
-				"not enough disk space to rename (would require a temporary copy)")
-		}
-	}
-
 	// Collision check
 	if isFile {
 		if _, err := s.S3.Stat(c.Context(), bucket, newPath); err == nil {
@@ -489,13 +471,26 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 		}
 	}
 
-	s.addProcessing(u.ID, oldPath)
+	if !s.tryProcessing(u.ID, oldPath) {
+		return fiber.NewError(fiber.StatusConflict, "resource is currently being processed")
+	}
+	// The whole size at once: originals are only removed after every copy.
+	copySize := src.Size
+	if !isFile {
+		copySize = sumObjectSizes(folderObjs)
+	}
+	if !s.reserveDisk(copySize) {
+		s.removeProcessing(u.ID, oldPath)
+		return fiber.NewError(fiber.StatusInsufficientStorage,
+			"not enough disk space to rename (would require a temporary copy)")
+	}
 	// Publish immediately so all clients see the processing state.
 	s.publishChange(u.ID)
 
 	uid := u.ID
 	go func() {
 		defer func() {
+			s.disk.Release(copySize)
 			s.removeProcessing(uid, oldPath)
 		}()
 		ctx := context.Background()

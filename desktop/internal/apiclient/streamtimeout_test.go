@@ -40,3 +40,22 @@ func TestStreamingOutlivesCallTimeout(t *testing.T) {
 		t.Fatalf("truncated stream: %q", b)
 	}
 }
+
+// The server answers an If-Match delete only once the file is in the trash.
+func TestDeleteIfMatchSurvivesSlowServer(t *testing.T) {
+	old := callTimeout
+	callTimeout = 50 * time.Millisecond
+	defer func() { callTimeout = old }()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "tok", "dev")
+	if err := c.DeleteFileIfMatch("a", "etag"); err != nil {
+		t.Fatalf("slow delete must not time out: %v", err)
+	}
+	if err := c.DeleteFile("a"); err == nil {
+		t.Fatal("other calls must keep the short timeout")
+	}
+}

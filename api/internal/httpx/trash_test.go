@@ -76,3 +76,22 @@ func TestTryProcessing(t *testing.T) {
 		t.Fatal("not released")
 	}
 }
+
+func TestProcessingLocksParentsAndChildren(t *testing.T) {
+	s := &Server{}
+	s.AddProcessing("u", "Docs/sub/big.bin")
+	for _, p := range []string{"Docs", "Docs/sub", "Docs/sub/big.bin", "Docs/sub/big.bin/x"} {
+		if s.tryProcessing("u", p) {
+			t.Errorf("%s: must be blocked", p)
+		}
+	}
+	for _, p := range []string{"Do", "Docs/su", "Docs/other.txt"} {
+		if s.isProcessingBlocked("u", p) {
+			t.Errorf("%s: must be free", p)
+		}
+	}
+	s.RemoveProcessing("u", "Docs/sub/big.bin")
+	if !s.tryProcessing("u", "Docs") {
+		t.Error("Docs must be free once the child is done")
+	}
+}

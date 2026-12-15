@@ -37,6 +37,7 @@ type Client struct {
 	refreshCookie string                            // mist_rt value, "" = no refresh session
 	onRefresh     func(token, refreshCookie string) // persists rotated tokens
 	http          *http.Client
+	slowHTTP      *http.Client // no time-to-first-byte cap, see deleteTimeout
 	// Optional outbound byte-rate limiter applied to every multipart
 	// part PUT. Shared across all concurrent parts so the total throughput
 	// across the process stays under the cap. nil = unlimited.
@@ -170,6 +171,10 @@ type LoginResult struct {
 // can shrink it.
 var callTimeout = 30 * time.Second
 
+// deleteTimeout bounds If-Match deletes: the server answers only once the
+// file is fully copied to the trash, which takes minutes for a huge one.
+const deleteTimeout = 30 * time.Minute
+
 // New builds a client against the given base URL. Certificates are
 // verified except on loopback hosts (local self-signed dev certs).
 func New(baseURL, token, version string) *Client {
@@ -177,6 +182,7 @@ func New(baseURL, token, version string) *Client {
 	tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: IsLoopbackURL(baseURL)} //nolint:gosec // G402: loopback only (local self-signed dev certs)
 	// Bounds time-to-first-byte only, never the body: a dead server is
 	// still caught, a long transfer is not.
+	slow := tr.Clone()
 	tr.ResponseHeaderTimeout = callTimeout
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
@@ -187,7 +193,8 @@ func New(baseURL, token, version string) *Client {
 		// died mid-transfer. Short JSON calls carry their own deadline.
 		// ponytail: a body that stalls after headers hangs forever, add a
 		// read-idle watchdog if that ever shows up.
-		http: &http.Client{Transport: tr},
+		http:     &http.Client{Transport: tr},
+		slowHTTP: &http.Client{Transport: slow},
 	}
 }
 
@@ -217,16 +224,20 @@ func (c *Client) SetToken(t string) {
 // the retry, so bodies must be rebuildable). On 401 it refreshes the
 // session once and retries.
 func (c *Client) send(build func() (*http.Request, error)) (*http.Response, error) {
-	res, tok, err := c.sendOnce(build)
+	return c.sendVia(c.http, build)
+}
+
+func (c *Client) sendVia(hc *http.Client, build func() (*http.Request, error)) (*http.Response, error) {
+	res, tok, err := c.sendOnce(hc, build)
 	if err != nil || res.StatusCode != http.StatusUnauthorized || !c.refresh(tok) {
 		return res, err
 	}
 	res.Body.Close()
-	res, _, err = c.sendOnce(build)
+	res, _, err = c.sendOnce(hc, build)
 	return res, err
 }
 
-func (c *Client) sendOnce(build func() (*http.Request, error)) (*http.Response, string, error) {
+func (c *Client) sendOnce(hc *http.Client, build func() (*http.Request, error)) (*http.Response, string, error) {
 	req, err := build()
 	if err != nil {
 		return nil, "", fmt.Errorf("build request: %w", err)
@@ -237,7 +248,7 @@ func (c *Client) sendOnce(build func() (*http.Request, error)) (*http.Response, 
 	if tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
-	res, err := c.http.Do(req)
+	res, err := hc.Do(req)
 	return res, tok, err
 }
 
@@ -300,11 +311,12 @@ func (c *Client) refresh(stale string) bool {
 }
 
 func (c *Client) do(method, path string, body any, out any) error {
-	return c.doIfMatch(method, path, "", body, out)
+	return c.doVia(c.http, callTimeout, method, path, "", body, out)
 }
 
-// doIfMatch is do with an optional If-Match precondition (bare etag).
-func (c *Client) doIfMatch(method, path, etag string, body any, out any) error {
+// doVia is do with an explicit client and deadline, and an optional If-Match
+// precondition (bare etag).
+func (c *Client) doVia(hc *http.Client, timeout time.Duration, method, path, etag string, body any, out any) error {
 	var b []byte
 	if body != nil {
 		var err error
@@ -312,9 +324,9 @@ func (c *Client) doIfMatch(method, path, etag string, body any, out any) error {
 			return fmt.Errorf("encode request body: %w", err)
 		}
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	res, err := c.send(func() (*http.Request, error) {
+	res, err := c.sendVia(hc, func() (*http.Request, error) {
 		var rdr io.Reader
 		if body != nil {
 			rdr = bytes.NewReader(b)
@@ -508,7 +520,7 @@ func (c *Client) DeleteFile(key string) error {
 // DeleteFileIfMatch deletes key only if it is still the version named by etag.
 // The server requires it inside synced folders.
 func (c *Client) DeleteFileIfMatch(key, etag string) error {
-	return c.doIfMatch("DELETE", "/api/files?key="+urlEscape(key), etag, nil, nil)
+	return c.doVia(c.slowHTTP, deleteTimeout, "DELETE", "/api/files?key="+urlEscape(key), etag, nil, nil)
 }
 
 // TrashItem is a deleted file. Path is where it came from; Path + DeletedAt
