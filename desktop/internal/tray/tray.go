@@ -6,6 +6,8 @@
 package tray
 
 import (
+	"runtime"
+
 	"fyne.io/systray"
 )
 
@@ -48,5 +50,10 @@ func Start(iconPNG []byte, tooltip string, cb Callbacks) {
 	}
 	// onExit is a no-op — OnQuit does the app-level cleanup before
 	// calling systray.Quit().
-	go systray.Run(onReady, func() {})
+	go func() {
+		// Windows only delivers tray messages to the thread that created the
+		// tray window: if the goroutine migrates, the menu goes dead.
+		runtime.LockOSThread()
+		systray.Run(onReady, func() {})
+	}()
 }
