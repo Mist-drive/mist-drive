@@ -39,6 +39,7 @@
     "deleteFolderConfirm": "Delete {{path}}/ and everything inside it? This cannot be undone.",
     "quotaExceeded": "Quota exceeded — remaining uploads cancelled.",
     "renameError": "Rename failed for \"{{path}}\": {{message}}",
+    "syncRoot": "Synced by a desktop app",
     "syncRootRename": "Sync root — cannot rename",
     "syncRootDelete": "Sync root — cannot delete"
   },

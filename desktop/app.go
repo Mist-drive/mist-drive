@@ -729,6 +729,13 @@ func (a *App) RemoveSyncFolder(index int) error {
 	// Force an immediate new pass so the engine drops fsnotify watchers
 	// for the removed folder and stops acting on it.
 	a.engine.Nudge()
+	// Unlock the folder for every client. If another machine still syncs it,
+	// its next pass puts the marker back. 404 = never marked.
+	if key := syncpkg.MarkerKey(removed); key != "" {
+		if err := a.api.DeleteFile(key); err != nil && !strings.HasPrefix(err.Error(), "404:") {
+			return fmt.Errorf("remove sync marker: %w", err)
+		}
+	}
 	return nil
 }
 

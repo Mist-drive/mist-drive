@@ -319,7 +319,7 @@ func (s *Server) streamZip(c *fiber.Ctx, u *users.User, prefix string) error {
 		zw := zip.NewWriter(w)
 		defer zw.Close()
 		for _, o := range objs {
-			if strings.HasSuffix(o.Key, "/.keep") {
+			if strings.HasSuffix(o.Key, "/.keep") || strings.HasSuffix(o.Key, "/.mistsync") {
 				continue
 			}
 			rel := strings.TrimPrefix(o.Key, prefix)

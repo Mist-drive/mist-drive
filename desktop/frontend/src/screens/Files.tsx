@@ -3,7 +3,7 @@ import { useConfirm } from '@shared/components/ConfirmDialog'
 import { useTranslation } from '@shared/lib/i18n'
 import { fmt } from '@shared/lib/format'
 import { startLoading, endLoading } from '@shared/lib/loading'
-import { TreeNode, buildTree, sortedChildren } from '@shared/lib/tree'
+import { TreeNode, buildTree, isMarker, sortedChildren, syncRootsOf } from '@shared/lib/tree'
 import {
   CancelUpload,
   CancelUploads,
@@ -50,7 +50,7 @@ export default function Files({ onQuotaChange, user }: Props) {
   const [query, setQuery] = useState('')
   const [newFolder, setNewFolder] = useState<string | null>(null)
   const [replaceConflicts, setReplaceConflicts] = useState<ConflictEntry[]>([])
-  const [syncRoots, setSyncRoots] = useState<Set<string>>(new Set())
+  const [localSyncRoots, setLocalSyncRoots] = useState<Set<string>>(new Set())
   const [previewKey, setPreviewKey] = useState<string | null>(null)
   const [previewResult, setPreviewResult] = useState<PreviewResult | null>(null)
   const [previewLoading, setPreviewLoading] = useState(false)
@@ -98,7 +98,7 @@ export default function Files({ onQuotaChange, user }: Props) {
   useEffect(() => {
     refresh()
     GetSettings().then(s => {
-      setSyncRoots(new Set(s.folders.map(f => f.remotePrefix.replace(/\/$/, ''))))
+      setLocalSyncRoots(new Set(s.folders.map(f => f.remotePrefix.replace(/\/$/, ''))))
     }).catch(() => {})
     const unsubChange = EventsOn('files-changed', () => { refresh(); onQuotaChange?.() })
     const unsubErr = EventsOn('rename-error', (message: string, path: string) => {
@@ -251,7 +251,10 @@ export default function Files({ onQuotaChange, user }: Props) {
   const isProcessing = (path: string) =>
     processing.some(p => path === p || path.startsWith(p + '/'))
 
-  const isSyncRoot = (path: string) => syncRoots.has(path)
+  // Markers cover folders synced by other machines, settings cover ours before
+  // its marker is uploaded (or while the folder is disabled).
+  const remoteSyncRoots = syncRootsOf(files)
+  const isSyncRoot = (path: string) => localSyncRoots.has(path) || remoteSyncRoots.has(path)
 
   const onPreview = async (key: string) => {
     setPreviewKey(key)
@@ -290,7 +293,7 @@ export default function Files({ onQuotaChange, user }: Props) {
     const parts = f.key.split('/').filter(Boolean)
     for (let i = 1; i < parts.length; i++) folderSet.add(parts.slice(0, i).join('/'))
   }
-  const totalFiles = files.filter(f => !f.key.endsWith('/.keep')).length
+  const totalFiles = files.filter(f => !isMarker(f.key)).length
   const totalFolders = folderSet.size
 
   const q = query.trim().toLowerCase()
@@ -452,6 +455,7 @@ function renderTree(
 
     if (c.isDir) {
       const open = !!expanded[c.path]
+      const syncRoot = isSyncRoot(c.path)
 
       const nameCell = editing ? (
         <input
@@ -468,10 +472,12 @@ function renderTree(
           onClick={(e) => e.stopPropagation()}
         />
       ) : (
-        <strong>{c.name}</strong>
+        <>
+          <strong>{c.name}</strong>
+          {syncRoot && <span title={t('files.syncRoot')} style={{ marginLeft: '.4rem' }}>🔄</span>}
+        </>
       )
 
-      const syncRoot = isSyncRoot(c.path)
       const disabledStyle = { opacity: 0.35, cursor: 'not-allowed' as const, pointerEvents: 'none' as const }
       const actionsTd = proc ? (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end' }}>

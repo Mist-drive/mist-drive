@@ -29,6 +29,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -438,6 +439,37 @@ type localFile struct {
 // partSuffix marks an in-progress download (written then renamed), never synced.
 const partSuffix = ".mistpart"
 
+// markerName is the empty object at <remotePrefix>/.mistsync that tells
+// every client (web, other desktops) the folder is a sync root.
+const markerName = ".mistsync"
+
+func isMarker(rel string) bool { return path.Base(rel) == markerName }
+
+// MarkerKey is the remote key of a folder's marker, "" when the whole
+// bucket is mapped (no root folder to flag).
+func MarkerKey(f settings.SyncFolder) string {
+	if strings.Trim(f.RemotePrefix, "/") == "" {
+		return ""
+	}
+	return remoteKey(f, markerName)
+}
+
+// putMarker uploads the empty marker (UploadFile needs a file on disk).
+func (e *Engine) putMarker(key string) error {
+	tmp, err := os.CreateTemp("", "mistsync-*")
+	if err != nil {
+		return fmt.Errorf("create sync marker: %w", err)
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("close sync marker: %w", err)
+	}
+	if err := e.api.UploadFile(tmp.Name(), key, 1); err != nil {
+		return fmt.Errorf("upload sync marker %s: %w", key, err)
+	}
+	return nil
+}
+
 // scanLocal walks the mapping root and returns every regular file keyed
 // by its relative path (forward-slash separated so it matches S3 keys).
 // Assumes the root already exists — the caller is responsible for
@@ -456,6 +488,9 @@ func scanLocal(root string) (map[string]localFile, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if isMarker(rel) {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return fmt.Errorf("stat %s: %w", p, err)
@@ -496,12 +531,18 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 		prefix += "/"
 	}
 	remote := map[string]apiclient.ObjectInfo{}
+	markerKey := MarkerKey(f)
+	hasMarker := markerKey == ""
 	for _, o := range remoteAll {
 		if prefix != "" && !strings.HasPrefix(o.Key, prefix) {
 			continue
 		}
 		rel := strings.TrimPrefix(o.Key, prefix)
-		if rel == "" {
+		if o.Key == markerKey {
+			hasMarker = true
+		}
+		// Markers are never synced, nor counted by the empty-remote guard.
+		if rel == "" || isMarker(rel) {
 			continue
 		}
 		remote[rel] = o
@@ -537,6 +578,15 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 	}
 	if remoteWiped {
 		e.recordErr(fmt.Errorf("remote %s is empty but was synced before, not deleting local files", f.RemotePrefix))
+	}
+
+	// Re-created when missing: another machine may have unsynced the folder
+	// while we still do. Not on a wiped remote: a client that predates markers
+	// would see it as a file, so the remote would no longer look empty.
+	if !hasMarker && !remoteWiped && e.st.Generation() == gen {
+		if err := e.putMarker(markerKey); err != nil {
+			e.recordErr(err)
+		}
 	}
 
 	keys := map[string]bool{}

@@ -27,6 +27,7 @@ export function renderTree(
   setEditingPath: (p: string | null) => void,
   setEditingValue: (v: string) => void,
   onCommitRename: (oldPath: string) => void,
+  syncRoots: Set<string>,
   onPreview: (k: string) => void,
   downloadingKeys: Set<string>,
   t: ReturnType<typeof useTranslation>['t'],
@@ -40,6 +41,8 @@ export function renderTree(
 
     if (c.isDir) {
       const isOpen = !!expanded[c.path]
+      const syncRoot = syncRoots.has(c.path)
+      const lockedStyle = syncRoot ? { opacity: 0.35, cursor: 'not-allowed' } : {}
 
       const nameCell = editing ? (
         <input
@@ -56,7 +59,10 @@ export function renderTree(
           onClick={(e) => e.stopPropagation()}
         />
       ) : (
-        <strong>{c.name}</strong>
+        <>
+          <strong>{c.name}</strong>
+          {syncRoot && <span title={t('files.syncRoot')} style={{ marginLeft: '.4rem' }}>🔄</span>}
+        </>
       )
 
       const actionsTd = proc ? (
@@ -65,11 +71,11 @@ export function renderTree(
         </div>
       ) : (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
-          <button className="ghost" title={t('files.rename')} style={iconBtn}
+          <button className="ghost" title={syncRoot ? t('files.syncRootRename') : t('files.rename')} disabled={syncRoot} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); setEditingPath(c.path); setEditingValue(c.name) }}>✏️</button>
           <button className="ghost" title={t('files.downloadZip')} style={iconBtn}
             onClick={(e) => { e.stopPropagation(); onDownloadFolder(c.path) }}>⬇</button>
-          <button className="danger" title={t('files.delete')} style={iconBtn}
+          <button className="danger" title={syncRoot ? t('files.syncRootDelete') : t('files.delete')} disabled={syncRoot} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); onDeleteFolder(c.path) }}>✕</button>
         </div>
       )
@@ -95,7 +101,7 @@ export function renderTree(
         </tr>,
       )
       if (isOpen) {
-        rows.push(...renderTree(c, depth + 1, expanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, dnd, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, onPreview, downloadingKeys, t))
+        rows.push(...renderTree(c, depth + 1, expanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, dnd, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, syncRoots, onPreview, downloadingKeys, t))
       }
     } else {
       const nameCell = editing ? (

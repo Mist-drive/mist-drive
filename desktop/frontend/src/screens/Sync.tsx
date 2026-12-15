@@ -65,8 +65,13 @@ export default function SyncPanel() {
   }
   const onRemove = async (i: number) => {
     if (!confirm(t('sync.removeFolderConfirm'))) return
-    await RemoveSyncFolder(i)
-    await refreshSettings()
+    setErr(null)
+    try {
+      await RemoveSyncFolder(i)
+    } catch (e: any) {
+      setErr(String(e?.message ?? e))
+    }
+    await refreshSettings() // the mapping is gone even if the marker cleanup failed
   }
   const onSaveLimits = async (mc: number, kbps: number) => {
     await SetBandwidthLimits(mc, kbps)

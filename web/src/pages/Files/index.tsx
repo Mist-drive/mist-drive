@@ -5,7 +5,7 @@ import ReplaceDialog from '@shared/components/ReplaceDialog'
 import PreviewContent from '@shared/components/PreviewContent'
 import StorageStats from '@shared/components/StorageStats'
 import UploadCard from '@shared/components/UploadCard'
-import { buildTree } from '@shared/lib/tree'
+import { buildTree, isMarker, syncRootsOf } from '@shared/lib/tree'
 import { useTranslation } from '@shared/lib/i18n'
 import { renderTree } from './FileTreeRows'
 import { useUploadQueue } from './useUploadQueue'
@@ -185,8 +185,10 @@ export default function Files() {
       folderSet.add(parts.slice(0, i).join('/'))
     }
   }
-  const totalFiles = files.filter(f => !f.key.endsWith('/.keep')).length
+  const totalFiles = files.filter(f => !isMarker(f.key)).length
   const totalFolders = folderSet.size
+  // From the full list: a search would filter the markers out.
+  const syncRoots = syncRootsOf(files)
 
   const q = query.trim().toLowerCase()
   const filteredFiles = q
@@ -289,7 +291,7 @@ export default function Files() {
             <th></th>
           </tr></thead>
           <tbody>
-            {renderTree(buildTree(filteredFiles), 0, effectiveExpanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, dragHandlers, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, onPreview, downloadingKeys, t)}
+            {renderTree(buildTree(filteredFiles), 0, effectiveExpanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, dragHandlers, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, syncRoots, onPreview, downloadingKeys, t)}
           </tbody>
         </table>
       </div>

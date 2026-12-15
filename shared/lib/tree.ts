@@ -13,6 +13,15 @@ export type TreeNode = {
   children?: Record<string, TreeNode>
 }
 
+const SYNC_MARKER = '/.mistsync'
+
+// Internal marker objects (empty folder, sync root), never shown as files.
+export const isMarker = (key: string) => key.endsWith('/.keep') || key.endsWith(SYNC_MARKER)
+
+// Folders some desktop client syncs, flagged by the marker it uploads.
+export const syncRootsOf = (files: FileObject[]): Set<string> =>
+  new Set(files.filter(f => f.key.endsWith(SYNC_MARKER)).map(f => f.key.slice(0, -SYNC_MARKER.length)))
+
 export function buildTree(files: FileObject[]): TreeNode {
   const root: TreeNode = { name: '', path: '', isDir: true, size: 0, children: {} }
   for (const f of files) {
@@ -21,7 +30,7 @@ export function buildTree(files: FileObject[]): TreeNode {
     for (let i = 0; i < parts.length; i++) {
       const leaf = i === parts.length - 1
       const name = parts[i]
-      if (leaf && name === '.keep') break
+      if (leaf && isMarker(f.key)) break
       node.children = node.children || {}
       if (!node.children[name]) {
         node.children[name] = {

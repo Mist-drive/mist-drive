@@ -54,7 +54,9 @@ func (f *fakeAPI) UploadFile(local, key string, _ int) error {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.uploaded = append(f.uploaded, key)
+	if !isMarker(key) { // tests assert on user files only
+		f.uploaded = append(f.uploaded, key)
+	}
 	f.put(key, b)
 	return nil
 }
@@ -420,5 +422,47 @@ func TestServerRecompressDoesNotDownload(t *testing.T) {
 	}
 	if got := read(t, filepath.Join(local, "p.jpg")); got != "original-bytes" {
 		t.Fatalf("local = %q", got)
+	}
+}
+
+// Every synced folder is flagged remotely, the flag never reaches disk and
+// comes back if another machine removed it.
+func TestMarkerFlagsSyncRoot(t *testing.T) {
+	api := &fakeAPI{}
+	local := mkRoot(t)
+	eng := newTestEngine(t, api, []settings.SyncFolder{{Local: local, RemotePrefix: "Docs/", Enabled: true}})
+	for range 2 {
+		pass(eng)
+		if _, ok := api.objs["Docs/.mistsync"]; !ok {
+			t.Fatalf("marker missing: %v", api.objs)
+		}
+		seq := api.seq
+		pass(eng)
+		if api.seq != seq {
+			t.Fatal("marker rewritten although present")
+		}
+		delete(api.objs, "Docs/.mistsync")
+	}
+	if len(api.downloads) != 0 || len(api.deleted) != 0 {
+		t.Fatalf("marker was synced: downloads=%v deleted=%v", api.downloads, api.deleted)
+	}
+}
+
+// A leftover marker must not make a wiped remote look non-empty.
+func TestMarkerDoesNotDefeatEmptyRemoteGuard(t *testing.T) {
+	api := &fakeAPI{}
+	local := mkRoot(t)
+	write(t, filepath.Join(local, "a.txt"), "a")
+	eng := newTestEngine(t, api, []settings.SyncFolder{{Local: local, RemotePrefix: "Docs", Enabled: true}})
+	pass(eng)
+	delete(api.objs, "Docs/a.txt")
+	pass(eng)
+	if got := read(t, filepath.Join(local, "a.txt")); got != "a" {
+		t.Fatalf("local = %q", got)
+	}
+	delete(api.objs, "Docs/.mistsync")
+	pass(eng)
+	if len(api.objs) != 0 {
+		t.Fatalf("marker written on a wiped remote: %v", api.objs)
 	}
 }
