@@ -12,8 +12,11 @@
 //     "created elsewhere".
 //   - Conflict rule: keep both. If both sides changed, the local file is
 //     renamed "(conflict host date)" and the remote one downloaded.
-//   - Never mass-delete: an empty side with a non-empty base is treated
-//     as unmounted/broken, not as "user deleted everything".
+//   - Never delete local files: one missing remotely is kept as is, and
+//     not re-uploaded unless edited (that would undo another machine's
+//     delete). Local deletes do propagate to the remote.
+//   - An empty local folder with a non-empty base is treated as
+//     unmounted/broken, not as "user deleted everything".
 //   - fsnotify drives continuous reconciliation. Events are debounced
 //     (500ms) so a batch of writes coalesces into one pass. After a
 //     debounced burst we always re-reconcile the *whole* mapping; we
@@ -48,7 +51,7 @@ type API interface {
 	ListFiles() (apiclient.ListResponse, error)
 	UploadFile(localPath, remoteKey string, maxConcurrentParts int) error
 	DownloadFile(key, destPath string) error
-	DeleteFile(key string) error
+	DeleteFileIfMatch(key, etag string) error
 	SetUploadRateKBps(kbps int)
 }
 
@@ -541,7 +544,7 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 		if o.Key == markerKey {
 			hasMarker = true
 		}
-		// Markers are never synced, nor counted by the empty-remote guard.
+		// Markers are never synced.
 		if rel == "" || isMarker(rel) {
 			continue
 		}
@@ -569,21 +572,16 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 		}
 	}()
 
-	// A whole side vanishing (unmounted drive, bad listing) must not be
-	// mirrored as a mass delete to the other side.
+	// An emptied local folder (unmounted drive) must not be mirrored as a
+	// mass delete of the remote.
 	localWiped := len(local) == 0 && len(base) > 0
-	remoteWiped := len(remote) == 0 && len(base) > 0
 	if localWiped {
 		e.recordErr(fmt.Errorf("%s is empty but was synced before, not deleting remote files", f.Local))
 	}
-	if remoteWiped {
-		e.recordErr(fmt.Errorf("remote %s is empty but was synced before, not deleting local files", f.RemotePrefix))
-	}
 
 	// Re-created when missing: another machine may have unsynced the folder
-	// while we still do. Not on a wiped remote: a client that predates markers
-	// would see it as a file, so the remote would no longer look empty.
-	if !hasMarker && !remoteWiped && e.st.Generation() == gen {
+	// while we still do.
+	if !hasMarker && e.st.Generation() == gen {
 		if err := e.putMarker(markerKey); err != nil {
 			e.recordErr(err)
 		}
@@ -637,10 +635,8 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 			}
 		case lok: // missing remotely
 			switch {
-			case bok && !lChanged && remoteWiped:
+			case bok && !lChanged: // deleted remotely: keep our copy, keep base so it isn't re-uploaded
 				e.bumpSkipped()
-			case bok && !lChanged:
-				err = e.deleteLocal(f, rel, base)
 			default: // new locally, or edited after a remote delete (edit wins)
 				err = e.upload(f, lf, base)
 			}
@@ -649,7 +645,7 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 			case bok && !rChanged && localWiped:
 				e.bumpSkipped()
 			case bok && !rChanged:
-				err = e.deleteRemote(f, rel, base)
+				err = e.deleteRemote(f, ro, rel, base)
 			default: // new remotely, or edited after a local delete (edit wins)
 				err = e.download(f, ro, rel, base)
 			}
@@ -704,31 +700,16 @@ func (e *Engine) upload(f settings.SyncFolder, lf localFile, base map[string]bas
 	return nil
 }
 
-// deleteRemote mirrors a local deletion of a previously synced file.
-func (e *Engine) deleteRemote(f settings.SyncFolder, rel string, base map[string]baseEntry) error {
+// deleteRemote mirrors a local deletion of a previously synced file. Sends the
+// listed etag so an edit made since by another machine survives (412).
+func (e *Engine) deleteRemote(f settings.SyncFolder, ro apiclient.ObjectInfo, rel string, base map[string]baseEntry) error {
 	e.setInFlight("✕ " + rel)
-	if err := e.api.DeleteFile(remoteKey(f, rel)); err != nil {
+	if err := e.api.DeleteFileIfMatch(remoteKey(f, rel), ro.ETag); err != nil {
 		e.appendLog("error", rel, err.Error())
 		return fmt.Errorf("delete remote %s: %w", rel, err)
 	}
 	delete(base, rel)
 	e.appendLog("delete", rel, "")
-	return nil
-}
-
-// deleteLocal mirrors a remote deletion of a previously synced file.
-func (e *Engine) deleteLocal(f settings.SyncFolder, rel string, base map[string]baseEntry) error {
-	local, ok := safeLocalPath(f.Local, rel)
-	if !ok {
-		return fmt.Errorf("refusing unsafe local path: %s", rel)
-	}
-	e.setInFlight("✕ " + rel)
-	if err := os.Remove(local); err != nil && !os.IsNotExist(err) {
-		e.appendLog("error", rel, err.Error())
-		return fmt.Errorf("delete local %s: %w", rel, err)
-	}
-	delete(base, rel)
-	e.appendLog("delete-local", rel, "")
 	return nil
 }
 

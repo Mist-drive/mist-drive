@@ -1,6 +1,7 @@
 package httpx
 
 import (
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"slices"
@@ -68,23 +69,37 @@ func listETag(uid string, e cachedList, processing []string) string {
 	return fmt.Sprintf(`"%s-%d-%d-%x"`, listBootNonce, e.version, e.at.UnixNano(), h.Sum(nil)[:8])
 }
 
+// rootListing returns the whole-bucket listing, from cache when still valid.
+func (s *Server) rootListing(ctx context.Context, uid, bucket string) (cachedList, error) {
+	now := time.Now()
+	// Read before listing: a change during the listing bumps the version
+	// and the entry stored below is already stale for the next request.
+	var version uint64
+	if s.Events != nil {
+		version = s.Events.Version(uid)
+		if entry, ok := s.lists.get(uid, version, now); ok {
+			return entry, nil
+		}
+	}
+	objs, err := s.S3.ListObjects(ctx, bucket, "")
+	if err != nil {
+		return cachedList{}, fmt.Errorf("list bucket: %w", err)
+	}
+	entry := cachedList{version: version, objects: objs, at: now}
+	if s.Events != nil { // without events nothing would invalidate it
+		s.lists.put(uid, entry)
+	}
+	return entry, nil
+}
+
 // listRoot serves the whole-bucket listing every client polls. MinIO is
 // only hit when the user's bucket changed (events hub version) or the
 // cached copy expired; browsers revalidate with If-None-Match and get a
 // body-less 304.
 func (s *Server) listRoot(c *fiber.Ctx, uid, bucket string) error {
-	now := time.Now()
-	// Read before listing: a change during the listing bumps the version
-	// and the entry stored below is already stale for the next request.
-	version := s.Events.Version(uid)
-	entry, ok := s.lists.get(uid, version, now)
-	if !ok {
-		objs, err := s.S3.ListObjects(c.Context(), bucket, "")
-		if err != nil {
-			return s.serverError("files: list objects", err)
-		}
-		entry = cachedList{version: version, objects: objs, at: now}
-		s.lists.put(uid, entry)
+	entry, err := s.rootListing(c.Context(), uid, bucket)
+	if err != nil {
+		return s.serverError("files: list objects", err)
 	}
 	processing := s.listProcessing(uid)
 	etag := listETag(uid, entry, slices.Clone(processing))

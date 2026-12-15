@@ -169,6 +169,10 @@ func (s *Server) deleteFile(c *fiber.Ctx) error {
 	var count int
 
 	if prefix != "" {
+		// Always refused in synced folders: the sync engine deletes file by file.
+		if err := s.rejectSynced(c, u, prefix); err != nil {
+			return err
+		}
 		// Recursive delete under prefix. Batch via RemoveObjects — one
 		// request instead of N — and reconcile used bytes afterwards.
 		objs, err := s.S3.ListObjects(c.Context(), u.Bucket(), prefix)
@@ -188,6 +192,15 @@ func (s *Server) deleteFile(c *fiber.Ctx) error {
 		obj, err := s.S3.Stat(c.Context(), u.Bucket(), key)
 		if err != nil {
 			return fiber.NewError(fiber.StatusNotFound, "not found")
+		}
+		// In a synced folder the caller must name the version it deletes: the
+		// sync engine does, a plain delete doesn't.
+		if want := ifMatch(c); want == "" {
+			if err := s.rejectSynced(c, u, key+"/"); err != nil {
+				return err
+			}
+		} else if want != obj.ETag {
+			return fiber.NewError(fiber.StatusPreconditionFailed, "file changed since last sync")
 		}
 		if err := s.S3.RemoveObject(c.Context(), u.Bucket(), key); err != nil {
 			return s.serverError("files: delete remove object", err)
@@ -319,7 +332,7 @@ func (s *Server) streamZip(c *fiber.Ctx, u *users.User, prefix string) error {
 		zw := zip.NewWriter(w)
 		defer zw.Close()
 		for _, o := range objs {
-			if strings.HasSuffix(o.Key, "/.keep") || strings.HasSuffix(o.Key, "/.mistsync") {
+			if strings.HasSuffix(o.Key, "/.keep") || strings.HasSuffix(o.Key, syncMarkerSuffix) {
 				continue
 			}
 			rel := strings.TrimPrefix(o.Key, prefix)
@@ -388,6 +401,10 @@ func (s *Server) renameFile(c *fiber.Ctx) error {
 	}
 	if oldPath == newPath {
 		return c.JSON(fiber.Map{"ok": true})
+	}
+
+	if err := s.rejectSynced(c, u, oldPath+"/"); err != nil {
+		return err
 	}
 
 	const renameMargin = 1 << 30 // 1 GiB safety buffer for the temporary copy

@@ -299,6 +299,11 @@ func (c *Client) refresh(stale string) bool {
 }
 
 func (c *Client) do(method, path string, body any, out any) error {
+	return c.doIfMatch(method, path, "", body, out)
+}
+
+// doIfMatch is do with an optional If-Match precondition (bare etag).
+func (c *Client) doIfMatch(method, path, etag string, body any, out any) error {
 	var b []byte
 	if body != nil {
 		var err error
@@ -322,6 +327,9 @@ func (c *Client) do(method, path string, body any, out any) error {
 		}
 		if c.deviceCookie != "" {
 			req.Header.Set("Cookie", "mist_device="+c.deviceCookie)
+		}
+		if etag != "" {
+			req.Header.Set("If-Match", `"`+etag+`"`)
 		}
 		return req, nil
 	})
@@ -494,6 +502,12 @@ func (c *Client) Rename(path, newName string) error {
 
 func (c *Client) DeleteFile(key string) error {
 	return c.do("DELETE", "/api/files?key="+urlEscape(key), nil, nil)
+}
+
+// DeleteFileIfMatch deletes key only if it is still the version named by etag.
+// The server requires it inside synced folders.
+func (c *Client) DeleteFileIfMatch(key, etag string) error {
+	return c.doIfMatch("DELETE", "/api/files?key="+urlEscape(key), etag, nil, nil)
 }
 
 func (c *Client) CreateFolder(path string) error {

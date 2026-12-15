@@ -40,6 +40,7 @@
     "quotaExceeded": "Quota exceeded — remaining uploads cancelled.",
     "renameError": "Rename failed for \"{{path}}\": {{message}}",
     "syncRoot": "Synced by a desktop app",
+    "syncLocked": "Synced folder: rename or delete from your computer",
     "syncRootRename": "Sync root — cannot rename",
     "syncRootDelete": "Sync root — cannot delete"
   },

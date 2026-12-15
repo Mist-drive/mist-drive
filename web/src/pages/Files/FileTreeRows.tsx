@@ -1,4 +1,4 @@
-import { TreeNode, sortedChildren } from '@shared/lib/tree'
+import { TreeNode, isSyncLocked, sortedChildren } from '@shared/lib/tree'
 import { fmt } from '@shared/lib/format'
 import { useTranslation } from '@shared/lib/i18n'
 
@@ -38,11 +38,12 @@ export function renderTree(
     const iconBtn = { padding: '.3rem .55rem', fontSize: '0.95rem', lineHeight: 1 }
     const proc = isProcessing(c.path)
     const editing = editingPath === c.path
+    const locked = isSyncLocked(c.path, syncRoots)
+    const lockedStyle = locked ? { opacity: 0.35, cursor: 'not-allowed' } : {}
 
     if (c.isDir) {
       const isOpen = !!expanded[c.path]
       const syncRoot = syncRoots.has(c.path)
-      const lockedStyle = syncRoot ? { opacity: 0.35, cursor: 'not-allowed' } : {}
 
       const nameCell = editing ? (
         <input
@@ -71,11 +72,11 @@ export function renderTree(
         </div>
       ) : (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
-          <button className="ghost" title={syncRoot ? t('files.syncRootRename') : t('files.rename')} disabled={syncRoot} style={{ ...iconBtn, ...lockedStyle }}
+          <button className="ghost" title={syncRoot ? t('files.syncRootRename') : locked ? t('files.syncLocked') : t('files.rename')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); setEditingPath(c.path); setEditingValue(c.name) }}>✏️</button>
           <button className="ghost" title={t('files.downloadZip')} style={iconBtn}
             onClick={(e) => { e.stopPropagation(); onDownloadFolder(c.path) }}>⬇</button>
-          <button className="danger" title={syncRoot ? t('files.syncRootDelete') : t('files.delete')} disabled={syncRoot} style={{ ...iconBtn, ...lockedStyle }}
+          <button className="danger" title={syncRoot ? t('files.syncRootDelete') : locked ? t('files.syncLocked') : t('files.delete')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); onDeleteFolder(c.path) }}>✕</button>
         </div>
       )
@@ -125,12 +126,12 @@ export function renderTree(
         </div>
       ) : (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
-          <button className="ghost" title={t('files.rename')} style={iconBtn}
+          <button className="ghost" title={locked ? t('files.syncLocked') : t('files.rename')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); setEditingPath(c.path); setEditingValue(c.name) }}>✏️</button>
           <button className="ghost" title={t('files.download')} style={iconBtn}
             disabled={downloadingKeys.has(c.path)}
             onClick={(e) => { e.stopPropagation(); onDownload(c.path) }}>{downloadingKeys.has(c.path) ? '⏳' : '⬇'}</button>
-          <button className="danger" title={t('files.delete')} style={iconBtn}
+          <button className="danger" title={locked ? t('files.syncLocked') : t('files.delete')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); onDelete(c.path) }}>✕</button>
         </div>
       )

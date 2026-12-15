@@ -22,6 +22,11 @@ export const isMarker = (key: string) => key.endsWith('/.keep') || key.endsWith(
 export const syncRootsOf = (files: FileObject[]): Set<string> =>
   new Set(files.filter(f => f.key.endsWith(SYNC_MARKER)).map(f => f.key.slice(0, -SYNC_MARKER.length)))
 
+// True when renaming/deleting path would touch a synced folder: the root
+// itself, anything inside, or a parent of it. Mirrors the server's 409.
+export const isSyncLocked = (path: string, roots: Set<string>): boolean =>
+  [...roots].some(r => `${path}/`.startsWith(`${r}/`) || r.startsWith(`${path}/`))
+
 export function buildTree(files: FileObject[]): TreeNode {
   const root: TreeNode = { name: '', path: '', isDir: true, size: 0, children: {} }
   for (const f of files) {

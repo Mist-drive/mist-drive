@@ -69,9 +69,12 @@ func (f *fakeAPI) DownloadFile(key, dest string) error {
 	}
 	return os.WriteFile(dest, f.objs[key], 0o644)
 }
-func (f *fakeAPI) DeleteFile(key string) error {
+func (f *fakeAPI) DeleteFileIfMatch(key, etag string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if etag == "" || etag != f.etags[key] {
+		return fmt.Errorf("412: etag %q, want %q", etag, f.etags[key])
+	}
 	f.deleted = append(f.deleted, key)
 	delete(f.objs, key)
 	delete(f.etags, key)
@@ -303,7 +306,8 @@ func TestRemoteEditDownloadsInsteadOfPushingStale(t *testing.T) {
 	}
 }
 
-func TestDeletesPropagateBothWays(t *testing.T) {
+// Local deletes reach the remote, but never another machine's disk.
+func TestDeletePropagatesToRemoteOnly(t *testing.T) {
 	api := &fakeAPI{}
 	a, b := mkRoot(t), mkRoot(t)
 	engA := newTestEngine(t, api, []settings.SyncFolder{{Local: a, Enabled: true}})
@@ -319,9 +323,48 @@ func TestDeletesPropagateBothWays(t *testing.T) {
 	if _, ok := api.objs["x.txt"]; ok {
 		t.Fatal("remote not deleted")
 	}
+	for range 2 {
+		pass(engA)
+	}
+	if got := read(t, filepath.Join(a, "x.txt")); got != "x" {
+		t.Fatalf("A copy = %q", got)
+	}
+	if _, ok := api.objs["x.txt"]; ok {
+		t.Fatal("A undid B's delete")
+	}
+	write(t, filepath.Join(a, "x.txt"), "edited") // edit wins over the delete
 	pass(engA)
-	if _, err := os.Stat(filepath.Join(a, "x.txt")); !os.IsNotExist(err) {
-		t.Fatalf("A copy not deleted: %v", err)
+	if got := string(api.objs["x.txt"]); got != "edited" {
+		t.Fatalf("remote after edit = %q", got)
+	}
+}
+
+// A wiped remote never costs local files, even once it holds new ones.
+func TestWipedRemoteKeepsLocalFiles(t *testing.T) {
+	api := &fakeAPI{}
+	local := mkRoot(t)
+	names := []string{"a.txt", "b.txt", "c.txt"}
+	for _, n := range names {
+		write(t, filepath.Join(local, n), n)
+	}
+	eng := newTestEngine(t, api, []settings.SyncFolder{{Local: local, RemotePrefix: "Docs", Enabled: true}})
+	pass(eng)
+	api.objs, api.etags = nil, nil
+	pass(eng)
+	write(t, filepath.Join(local, "new.txt"), "new")
+	for range 3 {
+		pass(eng)
+	}
+	for _, n := range names {
+		if got := read(t, filepath.Join(local, n)); got != n {
+			t.Fatalf("%s = %q", n, got)
+		}
+	}
+	if _, ok := api.objs["Docs/new.txt"]; !ok {
+		t.Fatal("new file not uploaded")
+	}
+	if st := eng.Status(); st.Errors != 0 {
+		t.Fatalf("errors = %d (%s)", st.Errors, st.LastError)
 	}
 }
 
@@ -445,24 +488,5 @@ func TestMarkerFlagsSyncRoot(t *testing.T) {
 	}
 	if len(api.downloads) != 0 || len(api.deleted) != 0 {
 		t.Fatalf("marker was synced: downloads=%v deleted=%v", api.downloads, api.deleted)
-	}
-}
-
-// A leftover marker must not make a wiped remote look non-empty.
-func TestMarkerDoesNotDefeatEmptyRemoteGuard(t *testing.T) {
-	api := &fakeAPI{}
-	local := mkRoot(t)
-	write(t, filepath.Join(local, "a.txt"), "a")
-	eng := newTestEngine(t, api, []settings.SyncFolder{{Local: local, RemotePrefix: "Docs", Enabled: true}})
-	pass(eng)
-	delete(api.objs, "Docs/a.txt")
-	pass(eng)
-	if got := read(t, filepath.Join(local, "a.txt")); got != "a" {
-		t.Fatalf("local = %q", got)
-	}
-	delete(api.objs, "Docs/.mistsync")
-	pass(eng)
-	if len(api.objs) != 0 {
-		t.Fatalf("marker written on a wiped remote: %v", api.objs)
 	}
 }

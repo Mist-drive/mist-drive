@@ -958,3 +958,68 @@ func TestIntegration_UploadEmptyFile(t *testing.T) {
 		t.Fatalf("negative size: want 400, got %d", r.StatusCode)
 	}
 }
+
+func TestIntegration_SyncedFolderLock(t *testing.T) {
+	f := newFixture(t, 50<<20)
+	ctx, bucket := context.Background(), f.user.Bucket()
+	for _, k := range []string{"Docs/.mistsync", "Docs/a.txt", "Docs/sub/b.txt", "free/c.txt"} {
+		if err := f.s3c.PutEmptyObject(ctx, bucket, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	del := func(query, etag string) int {
+		req, _ := http.NewRequest("DELETE", "/api/files?"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+f.token)
+		if etag != "" {
+			req.Header.Set("If-Match", `"`+etag+`"`)
+		}
+		resp, err := f.app.Test(req, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+	rename := func(path string) int {
+		return f.do(t, "POST", "/api/files/rename", map[string]any{"path": path, "newName": "renamed"}).StatusCode
+	}
+
+	for _, q := range []string{"key=Docs/a.txt", "key=/Docs/a.txt", "key=Docs/.mistsync", "prefix=Docs/", "prefix=Docs/sub/", "prefix=Do"} {
+		if got := del(q, ""); got != 409 && got != 404 {
+			t.Errorf("DELETE %s: want refused, got %d", q, got)
+		}
+	}
+	for _, p := range []string{"Docs", "Docs/a.txt", "Docs/sub"} {
+		if got := rename(p); got != 409 {
+			t.Errorf("rename %s: want 409, got %d", p, got)
+		}
+	}
+	if got := del("key=Docs/a.txt", "stale"); got != 412 {
+		t.Errorf("stale etag: want 412, got %d", got)
+	}
+	if objs, err := f.s3c.ListObjects(ctx, bucket, ""); err != nil || len(objs) != 4 {
+		t.Fatalf("refused calls changed the bucket: %v err=%v", objs, err)
+	}
+
+	// The listing's etag is what the desktop sends back.
+	objs, err := f.s3c.ListObjects(ctx, bucket, "Docs/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	etags := map[string]string{}
+	for _, o := range objs {
+		etags[o.Key] = o.ETag
+	}
+	if got := del("key=Docs/a.txt", etags["Docs/a.txt"]); got != 200 {
+		t.Errorf("engine delete: want 200, got %d", got)
+	}
+	if got := del("key=free/c.txt", ""); got != 200 {
+		t.Errorf("delete outside sync folders: want 200, got %d", got)
+	}
+	// Removing the marker unlocks the folder.
+	if got := del("key=Docs/.mistsync", etags["Docs/.mistsync"]); got != 200 {
+		t.Errorf("marker delete: want 200, got %d", got)
+	}
+	if got := del("prefix=Docs/", ""); got != 200 {
+		t.Errorf("delete after unlock: want 200, got %d", got)
+	}
+}

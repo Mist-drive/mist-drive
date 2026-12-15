@@ -3,7 +3,7 @@ import { useConfirm } from '@shared/components/ConfirmDialog'
 import { useTranslation } from '@shared/lib/i18n'
 import { fmt } from '@shared/lib/format'
 import { startLoading, endLoading } from '@shared/lib/loading'
-import { TreeNode, buildTree, isMarker, sortedChildren, syncRootsOf } from '@shared/lib/tree'
+import { TreeNode, buildTree, isMarker, isSyncLocked, sortedChildren, syncRootsOf } from '@shared/lib/tree'
 import {
   CancelUpload,
   CancelUploads,
@@ -253,8 +253,7 @@ export default function Files({ onQuotaChange, user }: Props) {
 
   // Markers cover folders synced by other machines, settings cover ours before
   // its marker is uploaded (or while the folder is disabled).
-  const remoteSyncRoots = syncRootsOf(files)
-  const isSyncRoot = (path: string) => localSyncRoots.has(path) || remoteSyncRoots.has(path)
+  const syncRoots = new Set([...localSyncRoots, ...syncRootsOf(files)])
 
   const onPreview = async (key: string) => {
     setPreviewKey(key)
@@ -387,7 +386,7 @@ export default function Files({ onQuotaChange, user }: Props) {
           </tr>
         </thead>
         <tbody>
-          {renderTree(buildTree(filteredFiles), 0, effectiveExpanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, isSyncRoot, onPreview, downloadingKeys, t)}
+          {renderTree(buildTree(filteredFiles), 0, effectiveExpanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, syncRoots, onPreview, downloadingKeys, t)}
         </tbody>
       </table>
       <StorageStats
@@ -441,7 +440,7 @@ function renderTree(
   setEditingPath: (p: string | null) => void,
   setEditingValue: (v: string) => void,
   onCommitRename: (oldPath: string) => void,
-  isSyncRoot: (path: string) => boolean,
+  syncRoots: Set<string>,
   onPreview: (k: string) => void,
   downloadingKeys: Set<string>,
   t: ReturnType<typeof useTranslation>['t'],
@@ -452,10 +451,12 @@ function renderTree(
     const iconBtn = { padding: '.3rem .55rem', fontSize: '0.95rem', lineHeight: 1 }
     const proc = isProcessing(c.path)
     const editing = editingPath === c.path
+    const locked = isSyncLocked(c.path, syncRoots)
+    const lockedStyle = locked ? { opacity: 0.35, cursor: 'not-allowed' } : {}
 
     if (c.isDir) {
       const open = !!expanded[c.path]
-      const syncRoot = isSyncRoot(c.path)
+      const syncRoot = syncRoots.has(c.path)
 
       const nameCell = editing ? (
         <input
@@ -478,20 +479,19 @@ function renderTree(
         </>
       )
 
-      const disabledStyle = { opacity: 0.35, cursor: 'not-allowed' as const, pointerEvents: 'none' as const }
       const actionsTd = proc ? (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end' }}>
           <span className="muted" style={{ fontSize: '0.85rem' }}>{t('status.processingInline')}</span>
         </div>
       ) : (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
-          <button className="ghost" title={syncRoot ? t('files.syncRootRename') : t('files.rename')} style={{ ...iconBtn, ...(syncRoot ? disabledStyle : {}) }}
-            onClick={(e) => { e.stopPropagation(); if (!syncRoot) { setEditingPath(c.path); setEditingValue(c.name) } }}>✏️</button>
+          <button className="ghost" title={syncRoot ? t('files.syncRootRename') : locked ? t('files.syncLocked') : t('files.rename')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
+            onClick={(e) => { e.stopPropagation(); setEditingPath(c.path); setEditingValue(c.name) }}>✏️</button>
           <button className="ghost" title={t('files.downloadZip')} style={iconBtn}
             disabled={downloadingKeys.has(c.path)}
             onClick={(e) => { e.stopPropagation(); onDownloadFolder(c.path) }}>{downloadingKeys.has(c.path) ? '⏳' : '⬇'}</button>
-          <button className="danger" title={syncRoot ? t('files.syncRootDelete') : t('files.delete')} style={{ ...iconBtn, ...(syncRoot ? disabledStyle : {}) }}
-            onClick={(e) => { e.stopPropagation(); if (!syncRoot) onDeleteFolder(c.path) }}>✕</button>
+          <button className="danger" title={syncRoot ? t('files.syncRootDelete') : locked ? t('files.syncLocked') : t('files.delete')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
+            onClick={(e) => { e.stopPropagation(); onDeleteFolder(c.path) }}>✕</button>
         </div>
       )
 
@@ -510,7 +510,7 @@ function renderTree(
         </tr>,
       )
       if (open) {
-        rows.push(...renderTree(c, depth + 1, expanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, isSyncRoot, onPreview, downloadingKeys, t))
+        rows.push(...renderTree(c, depth + 1, expanded, toggle, onDownload, onDelete, onDeleteFolder, onDownloadFolder, isProcessing, editingPath, editingValue, setEditingPath, setEditingValue, onCommitRename, syncRoots, onPreview, downloadingKeys, t))
       }
     } else {
       const nameCell = editing ? (
@@ -534,12 +534,12 @@ function renderTree(
         </div>
       ) : (
         <div className="row" style={{ gap: '.4rem', justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
-          <button className="ghost" title={t('files.rename')} style={iconBtn}
+          <button className="ghost" title={locked ? t('files.syncLocked') : t('files.rename')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); setEditingPath(c.path); setEditingValue(c.name) }}>✏️</button>
           <button className="ghost" title={t('files.download')} style={iconBtn}
             disabled={downloadingKeys.has(c.path)}
             onClick={(e) => { e.stopPropagation(); onDownload(c.path) }}>{downloadingKeys.has(c.path) ? '⏳' : '⬇'}</button>
-          <button className="danger" title={t('files.delete')} style={iconBtn}
+          <button className="danger" title={locked ? t('files.syncLocked') : t('files.delete')} disabled={locked} style={{ ...iconBtn, ...lockedStyle }}
             onClick={(e) => { e.stopPropagation(); onDelete(c.path) }}>✕</button>
         </div>
       )

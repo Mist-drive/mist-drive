@@ -315,20 +315,9 @@ func (a *App) ListFiles() (apiclient.ListResponse, error) {
 	return a.api.ListFiles()
 }
 
-// RenameFile renames a file or folder. If the path lives under a
-// sync folder, the rename is applied locally and the
-// sync engine detects it — consistent with how DeleteFile works.
-// For files outside any sync folder the API rename is used directly.
+// RenameFile renames a file or folder. The server refuses it in synced
+// folders: those are managed from the local disk.
 func (a *App) RenameFile(path, newName string) error {
-	if f, rel, ok := a.findSyncFolderForKey(path); ok {
-		oldLocal := filepath.Join(f.Local, filepath.FromSlash(rel))
-		newLocal := filepath.Join(filepath.Dir(oldLocal), newName)
-		if err := os.Rename(oldLocal, newLocal); err != nil {
-			return fmt.Errorf("local rename: %w", err)
-		}
-		a.engine.Nudge()
-		return nil
-	}
 	return a.api.Rename(path, newName)
 }
 
@@ -337,59 +326,15 @@ func (a *App) CreateFolder(path string) error {
 	return a.api.CreateFolder(path)
 }
 
-// DeleteFile removes a file. If the key lives under a
-// sync folder, we delete the LOCAL copy and let the next reconcile pass
-// propagate the deletion to the remote (and to other machines). For files outside any
-// sync folder we fall back to a direct API delete.
+// DeleteFile removes a file. Refused by the server in synced folders.
 func (a *App) DeleteFile(key string) error {
-	if f, rel, ok := a.findSyncFolderForKey(key); ok {
-		local := filepath.Join(f.Local, filepath.FromSlash(rel))
-		if err := os.Remove(local); err != nil && !os.IsNotExist(err) {
-			return fmt.Errorf("remove local: %w", err)
-		}
-		a.engine.Nudge()
-		return nil
-	}
 	return a.api.DeleteFile(key)
 }
 
-// DeleteFolder mirrors DeleteFile's logic for recursive prefix deletes.
-// A sync folder whose RemotePrefix matches (or is
-// contained by) the given prefix has its local tree wiped; otherwise
-// the delete is forwarded to the API.
+// DeleteFolder removes everything under prefix. Refused by the server when it
+// touches a synced folder.
 func (a *App) DeleteFolder(prefix string) error {
-	if f, rel, ok := a.findSyncFolderForKey(prefix); ok {
-		local := filepath.Join(f.Local, filepath.FromSlash(rel))
-		if err := os.RemoveAll(local); err != nil {
-			return fmt.Errorf("remove local dir: %w", err)
-		}
-		a.engine.Nudge()
-		return nil
-	}
 	return a.api.DeleteFolder(prefix)
-}
-
-// findSyncFolderForKey returns the enabled sync folder whose RemotePrefix
-// is a prefix of `key`. The returned `rel` is the
-// key with the folder's prefix stripped, ready to be joined to Local.
-func (a *App) findSyncFolderForKey(key string) (settings.SyncFolder, string, bool) {
-	key = strings.TrimPrefix(key, "/")
-	for _, f := range a.settings.Get().Folders {
-		if !f.Enabled {
-			continue
-		}
-		p := strings.TrimSuffix(f.RemotePrefix, "/")
-		if p == "" {
-			return f, key, true
-		}
-		if key == p {
-			return f, "", true
-		}
-		if rel, ok := strings.CutPrefix(key, p+"/"); ok {
-			return f, rel, true
-		}
-	}
-	return settings.SyncFolder{}, "", false
 }
 
 // LocalFile is the JS-visible result of a file/folder pick. Key is the
@@ -730,13 +675,25 @@ func (a *App) RemoveSyncFolder(index int) error {
 	// for the removed folder and stops acting on it.
 	a.engine.Nudge()
 	// Unlock the folder for every client. If another machine still syncs it,
-	// its next pass puts the marker back. 404 = never marked.
-	if key := syncpkg.MarkerKey(removed); key != "" {
-		if err := a.api.DeleteFile(key); err != nil && !strings.HasPrefix(err.Error(), "404:") {
-			return fmt.Errorf("remove sync marker: %w", err)
-		}
+	// its next pass puts the marker back.
+	if err := a.removeSyncMarker(removed); err != nil {
+		return fmt.Errorf("remove sync marker: %w", err)
 	}
 	return nil
+}
+
+func (a *App) removeSyncMarker(f settings.SyncFolder) error {
+	key := syncpkg.MarkerKey(f)
+	list, err := a.api.ListFiles()
+	if err != nil {
+		return fmt.Errorf("list remote: %w", err)
+	}
+	for _, o := range list.Objects {
+		if o.Key == key {
+			return a.api.DeleteFileIfMatch(key, o.ETag)
+		}
+	}
+	return nil // never marked
 }
 
 // SetBandwidthLimits persists the upload concurrency + kbps caps and
