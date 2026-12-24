@@ -241,7 +241,7 @@ func selectTrash(trash []s3x.ObjectInfo, p string, at int64) []s3x.ObjectInfo {
 // newestOnly keeps the last deleted version of each path.
 func newestOnly(trash []s3x.ObjectInfo) []s3x.ObjectInfo {
 	best := map[string]int{} // path → index in out
-	var out []s3x.ObjectInfo
+	out := make([]s3x.ObjectInfo, 0, len(trash))
 	for _, o := range trash {
 		at, orig, _ := parseTrashKey(o.Key)
 		i, seen := best[orig]
