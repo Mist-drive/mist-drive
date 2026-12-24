@@ -51,7 +51,7 @@ func zipOver(t *testing.T, broken bool) ([]byte, error) {
 		t.Fatal(err)
 	}
 	go func() { _ = app.Listener(ln) }()
-	defer func() { _ = app.Shutdown() }()
+	defer ln.Close() // not app.Shutdown: fasthttp races there with request contexts
 
 	res, err := http.Get("http://" + ln.Addr().String() + "/zip")
 	if err != nil {

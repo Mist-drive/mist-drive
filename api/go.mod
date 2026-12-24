@@ -1,6 +1,6 @@
 module github.com/yann/mist-drive/api
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/creativeyann17/go-docstore v0.1.0

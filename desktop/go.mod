@@ -1,6 +1,6 @@
 module mist-drive-desktop
 
-go 1.27.4
+go 1.27.5
 
 require (
 	fyne.io/systray v1.12.0
