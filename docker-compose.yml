@@ -54,7 +54,7 @@ services:
     ports:
       - "8080:3000"
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:3000/health"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/health"]
       interval: 5s
       timeout: 3s
       retries: 10

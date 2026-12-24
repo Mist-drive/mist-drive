@@ -1,0 +1,3 @@
+# Host installs must not overwrite the image's own lockfile install.
+**/node_modules
+web/dist

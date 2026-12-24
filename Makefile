@@ -64,6 +64,12 @@ desktop-build: ## build the wails desktop binary
 # Packages desktop/build/bin/mist-drive as an AppImage. linuxdeploy +
 # its plugin are cached in desktop/build/bin/ (gitignored) so repeat
 # runs skip the download. Same tool/flags as CI's release.yml.
+#
+# WebKit spawns helper processes from a path compiled into the library, so
+# they are bundled too and that path is patched to a relative one of the same
+# length ("/usr" and "././"); AppRun sets the working directory to match.
+APPDIR = desktop/build/bin/appdir
+WEBKIT_DIR = $(shell pkg-config --variable=libdir webkit2gtk-4.1)/webkit2gtk-4.1
 appimage: ## build the desktop AppImage (Linux)
 	cd desktop && wails build -tags webkit2_41 -ldflags "$(LDFLAGS)"
 	@test -x desktop/build/bin/linuxdeploy.AppImage || { \
@@ -74,14 +80,21 @@ appimage: ## build the desktop AppImage (Linux)
 		curl -Lo desktop/build/bin/linuxdeploy-plugin-appimage.AppImage https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage; \
 		chmod +x desktop/build/bin/linuxdeploy-plugin-appimage.AppImage; \
 	}
-	rm -rf desktop/build/bin/appdir
-	APPIMAGE_EXTRACT_AND_RUN=1 PATH="$(CURDIR)/desktop/build/bin:$$PATH" desktop/build/bin/linuxdeploy.AppImage \
-		--appdir desktop/build/bin/appdir \
+	rm -rf $(APPDIR)
+	mkdir -p $(APPDIR)$(WEBKIT_DIR)
+	cp -r $(WEBKIT_DIR)/WebKit*Process $(WEBKIT_DIR)/injected-bundle $(APPDIR)$(WEBKIT_DIR)/
+	APPIMAGE_EXTRACT_AND_RUN=1 desktop/build/bin/linuxdeploy.AppImage \
+		--appdir $(APPDIR) \
 		--executable desktop/build/bin/mist-drive \
+		--deploy-deps-only $(APPDIR)$(WEBKIT_DIR) \
+		--deploy-deps-only $(APPDIR)$(WEBKIT_DIR)/injected-bundle \
 		--desktop-file desktop/build/linux/mist-drive.desktop \
 		--icon-file desktop/build/linux/mist-drive.png \
-		--output appimage
-	mv Mist_Drive-x86_64.AppImage desktop/build/bin/mist-drive-x86_64.AppImage
+		--custom-apprun desktop/build/linux/AppRun
+	sed -i 's#$(WEBKIT_DIR)#$(patsubst /usr/%,././/%,$(WEBKIT_DIR))#g' $(APPDIR)/usr/lib/libwebkit2gtk-4.1.so.0
+	@grep -q '$(patsubst /usr/%,././/%,$(WEBKIT_DIR))' $(APPDIR)/usr/lib/libwebkit2gtk-4.1.so.0 || { echo "webkit helper path not patched"; exit 1; }
+	APPIMAGE_EXTRACT_AND_RUN=1 LDAI_OUTPUT=desktop/build/bin/mist-drive-x86_64.AppImage \
+		desktop/build/bin/linuxdeploy-plugin-appimage.AppImage --appdir $(APPDIR)
 	@echo "AppImage: desktop/build/bin/mist-drive-x86_64.AppImage"
 
 run: install-data ## docker compose up — mist-drive + minio, no TLS, no reverse proxy

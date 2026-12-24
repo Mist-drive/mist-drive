@@ -1,0 +1,4 @@
+#!/bin/sh
+# libwebkit2gtk is patched to look for its helpers relative to usr/ (see `make appimage`).
+HERE="$(dirname "$(readlink -f "$0")")"
+cd "$HERE/usr" && exec "$HERE/usr/bin/mist-drive" "$@"

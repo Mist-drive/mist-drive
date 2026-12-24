@@ -10,7 +10,7 @@
 #   docker build -f api/Dockerfile -t mist-drive .
 
 # ── stage 1: build the Vite frontend with Bun ─────────────────────────
-FROM oven/bun:1.2-alpine AS web
+FROM oven/bun:1.5-alpine AS web
 WORKDIR /src/web
 # Lockfile first so `bun install` caches across source-only changes.
 COPY web/package.json web/bun.lock ./
@@ -39,7 +39,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-w -s -X main.Version=${VERSION}
 # ── stage 3: minimal runtime image ────────────────────────────────────
 FROM alpine:3.21
 RUN adduser -D -u 1000 appuser \
-  && apk add --no-cache curl ca-certificates tzdata
+  && apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 RUN mkdir -p /app/data /app/logs && chown -R appuser:appuser /app
