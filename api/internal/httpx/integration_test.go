@@ -610,7 +610,7 @@ func TestIntegration_GCReclaimsStaleUploads(t *testing.T) {
 	}
 
 	// Run GC with a 1h TTL -> the 48h-old upload should be reclaimed.
-	reclaimed := uploads.GC(context.Background(), f.upload, f.s3c, time.Hour)
+	reclaimed := uploads.GC(context.Background(), f.upload, f.s3c, time.Hour, nil)
 	if reclaimed != 1 {
 		t.Fatalf("reclaimed=%d want 1", reclaimed)
 	}
@@ -643,7 +643,7 @@ func TestIntegration_GCPreservesFreshUploads(t *testing.T) {
 	// A fresh upload (created just now) must NOT be reclaimed even by
 	// an aggressive 1s TTL — we compare with `time.Since > ttl`, and
 	// the state was written milliseconds ago.
-	reclaimed := uploads.GC(context.Background(), f.upload, f.s3c, time.Hour)
+	reclaimed := uploads.GC(context.Background(), f.upload, f.s3c, time.Hour, nil)
 	if reclaimed != 0 {
 		t.Fatalf("fresh upload must not be reclaimed, got %d", reclaimed)
 	}

@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 
 	"github.com/gen2brain/beeep"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -43,7 +46,7 @@ type App struct {
 	// forceQuit is flipped by the tray's Quit menu item so the next
 	// close-window event is allowed through OnBeforeClose instead of
 	// being intercepted into a "minimize to tray".
-	forceQuit bool
+	forceQuit atomic.Bool
 	// pickedLocalPath holds the local file path from the last PickFile
 	// call so UploadPicked can retrieve it without exposing it to JS.
 	pickedLocalPath string
@@ -107,6 +110,14 @@ func NewApp(ver, githubURL string) *App {
 
 func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
+	// Wails turns SIGTERM into a window close, which close-to-tray swallows:
+	// a logout or pkill must really quit.
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		<-sig
+		a.RequestQuit()
+	}()
 	s := a.settings.Get()
 	if sec := a.settings.Secrets(); sec.JWT != "" || sec.RefreshCookie != "" {
 		// An expired JWT gets the ws rejected; the first API call refreshes
@@ -241,7 +252,7 @@ func (a *App) ShowWindow() {
 // close the window. Kept as a method so main.go can wire the tray
 // without leaking Wails internals into the tray package.
 func (a *App) RequestQuit() {
-	a.forceQuit = true
+	a.forceQuit.Store(true)
 	a.engine.Stop()
 	a.ws.Stop()
 	if a.ctx != nil {
@@ -254,7 +265,7 @@ func (a *App) RequestQuit() {
 // tray's Quit menu is the real exit. When false, closing the window
 // exits the app normally.
 func (a *App) beforeClose(ctx context.Context) bool {
-	if a.forceQuit {
+	if a.forceQuit.Load() {
 		return false
 	}
 	if !a.settings.Get().CloseToTray {

@@ -605,28 +605,12 @@ func (c *Client) DownloadFile(key, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
-	// Write aside then rename: readers (e.g. an open KeePass DB) never see a
-	// half-written file. Suffix is skipped by the sync scanner.
-	tmp := destPath + ".mistpart"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, res.Body); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return fmt.Errorf("download %s: %w", key, err)
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return fmt.Errorf("close %s: %w", tmp, err)
-	}
-	return os.Rename(tmp, destPath)
+	return writeAside(destPath, res.Body)
 }
 
 // DownloadFolder streams the API's zip endpoint for `prefix` directly
 // to `destPath`. The server builds the archive on the fly so we just
-// pipe the body to disk — no memory ceiling and no temp files.
+// pipe the body to disk, no memory ceiling.
 func (c *Client) DownloadFolder(prefix, destPath string) error {
 	res, err := c.send(func() (*http.Request, error) {
 		return http.NewRequest("GET", c.baseURL+"/api/files/download-zip?prefix="+urlEscape(prefix), nil)
@@ -642,15 +626,27 @@ func (c *Client) DownloadFolder(prefix, destPath string) error {
 	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(destPath)
+	return writeAside(destPath, res.Body)
+}
+
+// writeAside streams r to destPath through a temp file then renames it, so
+// destPath never holds a half-written file. The sync scanner skips the suffix.
+func writeAside(destPath string, r io.Reader) error {
+	tmp := destPath + ".mistpart"
+	f, err := os.Create(tmp)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	if _, err := io.Copy(f, res.Body); err != nil {
-		return fmt.Errorf("download folder %s: %w", prefix, err)
+	if _, err := io.Copy(f, r); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return fmt.Errorf("download %s: %w", destPath, err)
 	}
-	return nil
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("close %s: %w", tmp, err)
+	}
+	return os.Rename(tmp, destPath)
 }
 
 // PreviewResult is returned by PreviewFile. Type is "image", "text", or "binary".

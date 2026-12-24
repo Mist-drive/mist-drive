@@ -11,7 +11,8 @@
 //     one prefix: a stateless compare can't tell "deleted here" from
 //     "created elsewhere".
 //   - Conflict rule: keep both. If both sides changed, the local file is
-//     renamed "(conflict host date)" and the remote one downloaded.
+//     renamed "(conflict host date)" and the remote one downloaded,
+//     unless both hold the same bytes.
 //   - Never delete local files: one missing remotely is kept as is, and
 //     not re-uploaded unless edited (that would undo another machine's
 //     delete). Local deletes do propagate to the remote.
@@ -27,8 +28,11 @@
 package sync
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -561,16 +565,33 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 		e.recordErr(fmt.Errorf("load sync state: %w", err))
 		return
 	}
-	defer func() {
-		// Settings changed mid-pass (folder maybe removed and its state
-		// forgotten): drop this pass's base, next pass re-derives it safely.
-		if e.st.Generation() != gen {
+	dirty := false
+	save := func() {
+		// Settings changed mid-pass: the folder may be removed and its state
+		// forgotten, don't bring it back.
+		if !dirty || e.st.Generation() != gen {
 			return
 		}
 		if err := saveState(stPath, base); err != nil {
 			e.recordErr(fmt.Errorf("save sync state: %w", err))
+			return
 		}
-	}()
+		dirty = false
+	}
+	defer save()
+	// Saved around every transfer: a pass can last hours, and one killed
+	// midway must not forget what it already synced.
+	// ponytail: rewrites the whole file each time, use an append-only
+	// journal if folders grow past ~100k files.
+	transfer := func(fn func() error) error {
+		save()
+		if err := fn(); err != nil {
+			return err
+		}
+		dirty = true
+		save()
+		return nil
+	}
 
 	// An emptied local folder (unmounted drive) must not be mirrored as a
 	// mass delete of the remote.
@@ -612,6 +633,7 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 		if bok && rok && ro.ETag != b.ETag && effectiveSize(ro) == b.Size && (b.ETag == "" || ro.SourceSize > 0) {
 			b.ETag = ro.ETag
 			base[rel] = b
+			dirty = true
 		}
 		lChanged := lok && (!bok || lf.size != b.Size || lf.mtime != b.MTime)
 		rChanged := rok && (!bok || ro.ETag != b.ETag)
@@ -623,34 +645,36 @@ func (e *Engine) reconcileOne(ctx context.Context, f settings.SyncFolder, remote
 			case !lChanged && !rChanged:
 				e.bumpSkipped()
 			case lChanged && !rChanged:
-				err = e.upload(f, lf, base)
+				err = transfer(func() error { return e.upload(f, lf, base) })
 			case !lChanged && rChanged:
-				err = e.download(f, ro, rel, base)
+				err = transfer(func() error { return e.download(f, ro, rel, base) })
 			case !bok && lf.size == effectiveSize(ro):
 				// First sight on both sides, same size: assume identical.
 				base[rel] = baseEntry{Size: lf.size, MTime: lf.mtime, ETag: ro.ETag}
+				dirty = true
 				e.bumpSkipped()
 			default:
-				err = e.conflict(f, ro, rel, base)
+				err = transfer(func() error { return e.conflict(f, lf, ro, base) })
 			}
 		case lok: // missing remotely
 			switch {
 			case bok && !lChanged: // deleted remotely: keep our copy, keep base so it isn't re-uploaded
 				e.bumpSkipped()
 			default: // new locally, or edited after a remote delete (edit wins)
-				err = e.upload(f, lf, base)
+				err = transfer(func() error { return e.upload(f, lf, base) })
 			}
 		case rok: // missing locally
 			switch {
 			case bok && !rChanged && localWiped:
 				e.bumpSkipped()
 			case bok && !rChanged:
-				err = e.deleteRemote(f, ro, rel, base)
+				err = transfer(func() error { return e.deleteRemote(f, ro, rel, base) })
 			default: // new remotely, or edited after a local delete (edit wins)
-				err = e.download(f, ro, rel, base)
+				err = transfer(func() error { return e.download(f, ro, rel, base) })
 			}
 		default: // gone on both sides
 			delete(base, rel)
+			dirty = true
 		}
 		if err != nil {
 			e.recordErr(err)
@@ -713,13 +737,32 @@ func (e *Engine) deleteRemote(f settings.SyncFolder, ro apiclient.ObjectInfo, re
 	return nil
 }
 
-// conflict keeps both versions when each side changed since last sync:
-// the local file is renamed aside (and uploads next pass as a new file),
-// then the remote version is downloaded in its place. Nothing is lost.
-func (e *Engine) conflict(f settings.SyncFolder, ro apiclient.ObjectInfo, rel string, base map[string]baseEntry) error {
+// conflict keeps both versions when each side changed since last sync: the
+// local file is renamed aside (and uploads next pass as a new file) and the
+// remote one takes its place. Same content on both sides is not a conflict:
+// that's our own transfer whose result was never recorded.
+func (e *Engine) conflict(f settings.SyncFolder, lf localFile, ro apiclient.ObjectInfo, base map[string]baseEntry) error {
+	rel := lf.relPath
 	local, ok := safeLocalPath(f.Local, rel)
 	if !ok {
 		return fmt.Errorf("refusing unsafe local path: %s", rel)
+	}
+	// Suffix keeps it out of the scanner.
+	incoming := local + ".remote" + partSuffix
+	defer os.Remove(incoming) // no-op once renamed
+	if err := e.fetch(f, rel, incoming); err != nil {
+		return err
+	}
+	same, err := sameContent(local, incoming)
+	if err != nil {
+		e.appendLog("error", rel, err.Error())
+		return fmt.Errorf("compare %s: %w", rel, err)
+	}
+	if same {
+		// Scan-time size/mtime: an edit since then shows as changed next pass.
+		base[rel] = baseEntry{Size: lf.size, MTime: lf.mtime, ETag: ro.ETag}
+		e.bumpSkipped()
+		return nil
 	}
 	aside := conflictName(local, hostname(), time.Now())
 	if err := os.Rename(local, aside); err != nil {
@@ -727,7 +770,54 @@ func (e *Engine) conflict(f settings.SyncFolder, ro apiclient.ObjectInfo, rel st
 		return fmt.Errorf("conflict rename %s: %w", rel, err)
 	}
 	e.appendLog("conflict", rel, "local copy kept as "+filepath.Base(aside))
-	return e.download(f, ro, rel, base)
+	if err := os.Rename(incoming, local); err != nil {
+		e.appendLog("error", rel, err.Error())
+		return fmt.Errorf("conflict replace %s: %w", rel, err)
+	}
+	return e.recordDownload(ro, rel, local, base)
+}
+
+// sameContent reports whether two files hold the same bytes.
+func sameContent(a, b string) (bool, error) {
+	fa, err := os.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer fa.Close()
+	fb, err := os.Open(b)
+	if err != nil {
+		return false, err
+	}
+	defer fb.Close()
+	ia, err := fa.Stat()
+	if err != nil {
+		return false, fmt.Errorf("stat %s: %w", a, err)
+	}
+	ib, err := fb.Stat()
+	if err != nil {
+		return false, fmt.Errorf("stat %s: %w", b, err)
+	}
+	if ia.Size() != ib.Size() {
+		return false, nil
+	}
+	ba, bb := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		na, errA := io.ReadFull(fa, ba)
+		nb, errB := io.ReadFull(fb, bb)
+		if !bytes.Equal(ba[:na], bb[:nb]) {
+			return false, nil
+		}
+		endA := errors.Is(errA, io.EOF) || errors.Is(errA, io.ErrUnexpectedEOF)
+		endB := errors.Is(errB, io.EOF) || errors.Is(errB, io.ErrUnexpectedEOF)
+		switch {
+		case errA != nil && !endA:
+			return false, fmt.Errorf("read %s: %w", a, errA)
+		case errB != nil && !endB:
+			return false, fmt.Errorf("read %s: %w", b, errB)
+		case endA || endB:
+			return endA && endB, nil
+		}
+	}
 }
 
 // conflictName builds "name (conflict host 2006-01-02 150405).ext" next
@@ -755,15 +845,28 @@ func (e *Engine) download(f settings.SyncFolder, ro apiclient.ObjectInfo, rel st
 		e.appendLog("error", rel, err.Error())
 		return err
 	}
+	if err := e.fetch(f, rel, local); err != nil {
+		return err
+	}
+	return e.recordDownload(ro, rel, local, base)
+}
+
+// fetch downloads rel's remote object to dest.
+func (e *Engine) fetch(f settings.SyncFolder, rel, dest string) error {
 	e.setInFlight("↓ " + rel)
-	if err := os.MkdirAll(filepath.Dir(local), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		e.appendLog("error", rel, err.Error())
 		return fmt.Errorf("mkdir for %s: %w", rel, err)
 	}
-	if err := e.api.DownloadFile(remoteKey(f, rel), local); err != nil {
+	if err := e.api.DownloadFile(remoteKey(f, rel), dest); err != nil {
 		e.appendLog("error", rel, err.Error())
 		return fmt.Errorf("download %s: %w", rel, err)
 	}
+	return nil
+}
+
+// recordDownload notes a finished download in the base, log and counters.
+func (e *Engine) recordDownload(ro apiclient.ObjectInfo, rel, local string, base map[string]baseEntry) error {
 	info, err := os.Stat(local)
 	if err != nil {
 		return fmt.Errorf("stat downloaded %s: %w", rel, err)

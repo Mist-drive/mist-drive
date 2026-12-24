@@ -78,7 +78,8 @@ func main() {
 	}
 	appLog.Info("admin user ready (login=%s)", cfg.AdminLogin)
 
-	go gcStaleUploads(cfg, uploadStore, s3c, appLog.With("component", "upload-gc"))
+	reservations := quota.New()
+	go gcStaleUploads(cfg, uploadStore, s3c, reservations, appLog.With("component", "upload-gc"))
 
 	eventsHub := events.NewHub()
 
@@ -89,7 +90,7 @@ func main() {
 		Cfg: cfg, Users: userStore, S3: s3c,
 		Uploads:      uploadStore,
 		Sessions:     sessionStore,
-		Reservations: quota.New(),
+		Reservations: reservations,
 		Events:       eventsHub,
 		Log:          appLog.With("component", "auth"),
 		Version:      Version,
@@ -211,11 +212,18 @@ func bootstrapAdmin(cfg *config.Config, s *users.Store, s3c *s3x.Client) error {
 	return s.Update(u)
 }
 
-func gcStaleUploads(cfg *config.Config, us *uploads.Store, s3c *s3x.Client, appLog *logger.Logger) {
+func gcStaleUploads(cfg *config.Config, us *uploads.Store, s3c *s3x.Client, res *quota.Reservations, appLog *logger.Logger) {
+	boot := time.Now()
+	release := func(st *uploads.State) {
+		// Reservations are in memory: older uploads hold none in this process.
+		if st.CreatedAt.After(boot) {
+			res.Release(st.UserID, st.Size)
+		}
+	}
 	run := func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		if n := uploads.GC(ctx, us, s3c, cfg.UploadTTL); n > 0 {
+		if n := uploads.GC(ctx, us, s3c, cfg.UploadTTL, release); n > 0 {
 			appLog.Warn("reclaimed %d stale upload(s)", n)
 		}
 	}

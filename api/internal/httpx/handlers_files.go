@@ -2,8 +2,9 @@ package httpx
 
 import (
 	"archive/zip"
-	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"path"
 	"strings"
@@ -283,7 +284,7 @@ func (s *Server) download(c *fiber.Ctx) error {
 
 // downloadZip streams a zip archive of every object under `prefix`.
 // Store (no compression) — most user files are already compressed.
-// Streams via fasthttp's SetBodyStreamWriter so memory stays flat.
+// Streams through a pipe so memory stays flat.
 func (s *Server) downloadZip(c *fiber.Ctx) error {
 	u, err := s.currentUser(c)
 	if err != nil {
@@ -355,35 +356,53 @@ func (s *Server) streamZip(c *fiber.Ctx, u *users.User, prefix string) error {
 		timeout = 30 * time.Minute
 	}
 	bucket := u.Bucket()
-	c.Context().SetBodyStreamWriter(func(w *bufio.Writer) {
+	prefix = strings.Clone(prefix) // request buffer, the goroutine can outlive it
+	// A pipe, not SetBodyStreamWriter: only a reader error makes fasthttp cut
+	// the connection, so the client sees a failed download, not a short zip.
+	pr, pw := io.Pipe()
+	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
-		zw := zip.NewWriter(w)
-		defer zw.Close()
-		for _, o := range objs {
-			if isMarkerKey(o.Key) {
-				continue
-			}
-			rel := strings.TrimPrefix(o.Key, prefix)
-			if rel == "" {
-				rel = path.Base(o.Key)
-			}
-			hdr := &zip.FileHeader{Name: rel, Method: zip.Store, Modified: o.LastModified}
-			entry, err := zw.CreateHeader(hdr)
-			if err != nil {
-				return
-			}
-			rc, err := s.S3.GetObject(ctx, bucket, o.Key)
-			if err != nil {
-				return
-			}
-			if _, err := io.Copy(entry, rc); err != nil {
-				_ = rc.Close()
-				return
-			}
-			_ = rc.Close()
+		err := s.writeZip(ctx, pw, bucket, prefix, objs)
+		// ErrClosedPipe: the client went away.
+		if err != nil && !errors.Is(err, io.ErrClosedPipe) && s.Log != nil {
+			s.Log.Error("files: zip stream: %v", err)
 		}
-	})
+		pw.CloseWithError(err) // nil = clean EOF
+	}()
+	c.Context().SetBodyStream(pr, -1)
+	return nil
+}
+
+// writeZip archives objs into w. On error the archive is left unfinished:
+// closing it would make an incomplete zip look valid.
+func (s *Server) writeZip(ctx context.Context, w io.Writer, bucket, prefix string, objs []s3x.ObjectInfo) error {
+	zw := zip.NewWriter(w)
+	for _, o := range objs {
+		if isMarkerKey(o.Key) {
+			continue
+		}
+		rel := strings.TrimPrefix(o.Key, prefix)
+		if rel == "" {
+			rel = path.Base(o.Key)
+		}
+		entry, err := zw.CreateHeader(&zip.FileHeader{Name: rel, Method: zip.Store, Modified: o.LastModified})
+		if err != nil {
+			return fmt.Errorf("add %s: %w", o.Key, err)
+		}
+		rc, err := s.S3.GetObject(ctx, bucket, o.Key)
+		if err != nil {
+			return fmt.Errorf("open: %w", err)
+		}
+		_, err = io.Copy(entry, rc)
+		_ = rc.Close()
+		if err != nil {
+			return fmt.Errorf("copy %s: %w", o.Key, err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return fmt.Errorf("finish zip: %w", err)
+	}
 	return nil
 }
 
